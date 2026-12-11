@@ -1,0 +1,179 @@
+package rs.lostcity.client377.shell.fold
+
+import android.graphics.Rect
+
+/**
+ * Framework-free viewport placement (plan §5.3 / phase 6): letterbox a fixed
+ * aspect source into a canvas, optionally avoiding a hinge band so no game UI
+ * falls under the crease on a folded device. Pure math — unit-testable on the
+ * JVM without a device or `android.graphics`.
+ */
+data class FloatRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+    val width: Float get() = right - left
+    val height: Float get() = bottom - top
+    val area: Float get() = if (width <= 0f || height <= 0f) 0f else width * height
+}
+
+object LayoutMath {
+
+    /** Centered aspect-fit of [srcW]x[srcH] into a [canvasW]x[canvasH] canvas. */
+    fun fit(srcW: Int, srcH: Int, canvasW: Int, canvasH: Int): FloatRect {
+        if (srcW <= 0 || srcH <= 0 || canvasW <= 0 || canvasH <= 0) {
+            return FloatRect(0f, 0f, 0f, 0f)
+        }
+        val scale = minOf(canvasW.toFloat() / srcW, canvasH.toFloat() / srcH)
+        val dw = srcW * scale
+        val dh = srcH * scale
+        val left = (canvasW - dw) / 2f
+        val top = (canvasH - dh) / 2f
+        return FloatRect(left, top, left + dw, top + dh)
+    }
+
+    /**
+     * Render viewport for a canvas (v0.28.12 dynamic viewport). The legacy
+     * 512×334 ratio is only the **seed**: portrait canvases keep the width and
+     * get a taller camera frustum (more world above the player, the leftover
+     * bottom becomes the UI dock); landscape canvases keep the height and get
+     * a wider frustum. Both stay distortion-free — the renderer's projection
+     * is fixed, only the frustum window grows. Widths are quantized so surface
+     * animations (split resize, fold hinge) do not thrash the visibility table.
+     */
+    fun chooseViewport(
+        canvasW: Int,
+        canvasH: Int,
+        legacyW: Int = 512,
+        legacyH: Int = 334,
+        step: Int = 64,
+    ): IntArray {
+        if (canvasW <= 0 || canvasH <= 0 || legacyW <= 0 || legacyH <= 0) {
+            return intArrayOf(legacyW, legacyH)
+        }
+        return if (canvasW < canvasH) {
+            // portrait: keep the legacy width, give the frustum the screen's
+            // own aspect (so the dock is exactly the leftover band), clamped
+            // to 0.65x..1.5x the legacy height and quantized to [step].
+            val h = (legacyW.toFloat() * canvasH / canvasW).toInt()
+            intArrayOf(legacyW, roundToStep(h, step, (legacyH * 0.65f).toInt(), (legacyH * 1.5f).toInt()))
+        } else {
+            // landscape: keep the legacy height; only a *wider-than-legacy*
+            // canvas widens the frustum (up to 1.6x legacy) so a wide screen
+            // sees more world sideways instead of side bars.
+            val legacyA = legacyW.toFloat() / legacyH
+            val canvasA = canvasW.toFloat() / canvasH
+            if (canvasA <= legacyA * 1.1f) {
+                intArrayOf(legacyW, legacyH)
+            } else {
+                val w = (legacyW * 1.6f).toInt()
+                intArrayOf(roundToStep(w, step, legacyW, 2 * legacyW), legacyH)
+            }
+        }
+    }
+
+    private fun roundToStep(v: Int, step: Int, lo: Int, hi: Int): Int {
+        val q = (v + step / 2) / step * step
+        // clamp to the nearest grid point *inside* [lo, hi] so the result is
+        // always a multiple of step (stable under resize jitter)
+        val loQ = (lo + step - 1) / step * step
+        val hiQ = hi / step * step
+        return when {
+            q < loQ -> loQ
+            q > hiQ -> hiQ
+            else -> q
+        }
+    }
+
+    /**
+     * World frame placement on the canvas (v0.28.12): portrait runs **full
+     * width flush to the top edge**, the leftover bottom band is the UI dock;
+     * landscape fills the canvas (the dock collapses, chat overlays). With a
+     * hinge the legacy hinge-aware centered fit still wins — no game UI may
+     * fall under the crease.
+     */
+    fun worldView(
+        srcW: Int,
+        srcH: Int,
+        canvasW: Int,
+        canvasH: Int,
+        hinge: FloatRect?,
+    ): FloatRect {
+        if (hinge != null && hinge.area > 0f) {
+            return fitAvoidingHinge(srcW, srcH, canvasW, canvasH, hinge)
+        }
+        if (canvasW <= 0 || canvasH <= 0 || srcW <= 0 || srcH <= 0) {
+            return FloatRect(0f, 0f, 0f, 0f)
+        }
+        return if (canvasW >= canvasH) {
+            // fill only when the frame is actually landscape-shaped (one frame
+            // after a rotation the old portrait frame must not be stretched)
+            val srcA = srcW.toFloat() / srcH
+            val canvasA = canvasW.toFloat() / canvasH
+            if (srcA >= canvasA / 1.25f) {
+                FloatRect(0f, 0f, canvasW.toFloat(), canvasH.toFloat())
+            } else {
+                fit(srcW, srcH, canvasW, canvasH)
+            }
+        } else {
+            val fillH = canvasW.toFloat() * srcH / srcW
+            if (fillH in 1f..canvasH.toFloat()) {
+                FloatRect(0f, 0f, canvasW.toFloat(), fillH)
+            } else {
+                fit(srcW, srcH, canvasW, canvasH)
+            }
+        }
+    }
+
+    /**
+     * Aspect-fit of [srcW]x[srcH] that keeps clear of [hinge] (window/canvas
+     * coords, or null on a flat device). The canvas is split into the two panes
+     * the crease leaves; the source is fit inside the larger pane, so it never
+     * overlaps the hinge band and stays fully on screen.
+     */
+    fun fitAvoidingHinge(
+        srcW: Int,
+        srcH: Int,
+        canvasW: Int,
+        canvasH: Int,
+        hinge: FloatRect?,
+    ): FloatRect {
+        if (hinge == null || hinge.area <= 0f) {
+            return fit(srcW, srcH, canvasW, canvasH)
+        }
+        val cw = canvasW.toFloat()
+        val ch = canvasH.toFloat()
+        val band = FloatRect(
+            hinge.left.coerceIn(0f, cw),
+            hinge.top.coerceIn(0f, ch),
+            hinge.right.coerceIn(0f, cw),
+            hinge.bottom.coerceIn(0f, ch),
+        )
+        // A thin VERTICAL band (tall, narrow) splits left/right; HORIZONTAL splits top/bottom.
+        val splitVertically = band.height >= band.width
+        val panes = if (splitVertically) {
+            FloatRect(0f, 0f, band.left, ch) to FloatRect(band.right, 0f, cw, ch)
+        } else {
+            FloatRect(0f, 0f, cw, band.top) to FloatRect(0f, band.bottom, cw, ch)
+        }
+        val pane = if (panes.first.area >= panes.second.area) panes.first else panes.second
+        if (pane.area <= 0f) {
+            // Hinge spans the whole canvas (pathological): fall back to plain fit.
+            return fit(srcW, srcH, canvasW, canvasH)
+        }
+        return fitWithin(srcW, srcH, pane)
+    }
+
+    /** Aspect-fit of a source inside an arbitrary rect (centered within it). */
+    fun fitWithin(srcW: Int, srcH: Int, bounds: FloatRect): FloatRect {
+        if (srcW <= 0 || srcH <= 0 || bounds.area <= 0f) {
+            return FloatRect(0f, 0f, 0f, 0f)
+        }
+        val scale = minOf(bounds.width / srcW, bounds.height / srcH)
+        val dw = srcW * scale
+        val dh = srcH * scale
+        val left = bounds.left + (bounds.width - dw) / 2f
+        val top = bounds.top + (bounds.height - dh) / 2f
+        return FloatRect(left, top, left + dw, top + dh)
+    }
+}
+
+/** [Rect] → [FloatRect] (the hinge bounds arrive as a framework `Rect`). */
+fun Rect.toLayout(): FloatRect = FloatRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())

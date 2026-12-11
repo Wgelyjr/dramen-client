@@ -1,0 +1,1115 @@
+package rs.lostcity.client377.game.client
+
+import rs.lostcity.client377.game.config.ButtonType
+import rs.lostcity.client377.game.config.IfType
+import rs.lostcity.client377.game.config.ObjType
+import rs.lostcity.client377.game.config.VarBitType
+import rs.lostcity.client377.game.config.VarpType
+import rs.lostcity.client377.game.constants.ClientProt
+import rs.lostcity.client377.game.constants.ServerProt
+import rs.lostcity.client377.game.dash3d.EntityUpdates
+import rs.lostcity.client377.game.net.GameSession
+import rs.lostcity.client377.game.graphics.Pix8
+import rs.lostcity.client377.game.graphics.Pix32
+import rs.lostcity.client377.game.graphics.PixFont
+import rs.lostcity.client377.game.io.JagFile
+import rs.lostcity.client377.game.io.Packet
+
+/**
+ * Interface engine state (docs/android-ui-plan.md §4): the server-driven
+ * IfType runtime the TS client keeps on `Client` — the var store
+ * (`var`/`varServ` + `clientVar` side effects), which interface is open in
+ * each slot (chat/side/modal/overlay), the active tab, tab panel map, pause
+ * dialog state — plus the packet surface ([handle]) and the click sends the
+ * UI layer invokes. Threading follows [GameLoop]: all access runs under the
+ * [EntityUpdates] monitor the caller holds.
+ */
+class InterfaceState(
+    private val session: GameSession,
+    private val entities: EntityUpdates?,
+) {
+    /**
+     * The avatar interface head components render (TS passes `localPlayer`
+     * into `IfType.getTempModel` for model1Type 3).
+     */
+    val headPlayer: rs.lostcity.client377.game.dash3d.ClientPlayer?
+        get() = entities?.localPlayer?.takeIf { it.ready }
+
+    // === var store (TS Client.var / varServ / stringConstants) ===========
+    val vars = IntArray(VAR_COUNT)
+    val varServ = IntArray(VAR_COUNT) { -1 }
+    val stringConstants = arrayOfNulls<String>(2000)
+
+    fun getVar(id: Int): Int {
+        if (id in varServ.indices && varServ[id] >= 0) {
+            return varServ[id]
+        }
+        return vars.getOrElse(id) { 0 }
+    }
+
+    /** TS `clientVar`: side effects a var change triggers (brightness, chat fx). */
+    fun clientVar(id: Int) {
+        if (id < 0 || id >= VarpType.numDefinitions) {
+            return
+        }
+        val clientCode = VarpType.list[id].clientcode
+        when (clientCode) {
+            0 -> Unit
+            1 -> {
+                when (vars[id]) {
+                    1 -> rs.lostcity.client377.game.dash3d.Pix3D.initColourTable(0.9)
+                    2 -> rs.lostcity.client377.game.dash3d.Pix3D.initColourTable(0.8)
+                    3 -> rs.lostcity.client377.game.dash3d.Pix3D.initColourTable(0.7)
+                    4 -> rs.lostcity.client377.game.dash3d.Pix3D.initColourTable(0.6)
+                }
+                revision++
+            }
+            6 -> chatEffects = vars[id]
+            else -> Unit
+        }
+    }
+
+    /** VARP_SYNC (TS 7372): snap all vars to the authoritative set. */
+    fun varpSync() {
+        for (i in vars.indices) {
+            if (vars[i] != varServ[i]) {
+                vars[i] = varServ[i]
+                clientVar(i)
+                revision++
+            }
+        }
+    }
+
+    /** Chat colour-effects flag (clientcode 6). */
+    var chatEffects = 0
+        private set
+
+    // === interface slots (TS mainModalId, activeIcon, ...) ===============
+    var mainModalId = -1
+    var mainOverlayId = -1
+    var sideModalId = -1
+    var chatModalId = -1
+    var activeIcon = 3 // TS default: inventory tab (Client.ts 476)
+    val sideIcon = IntArray(14) { -1 }
+    var tutComId = -1
+
+    /** Hovered component per draw area (TS overMain/Side/ChatComId). */
+    var overMainComId = -1
+    var overSideComId = -1
+    var overChatComId = -1
+
+    /** Pause dialog (TS pauseButtonName/pauseButtonParam/pauseButtonCom). */
+    var resumedPauseButton = false
+    private var pauseButtonName: String? = null
+    private var pauseButtonParam = 0
+    private var pauseButtonCom = -1
+
+    /** Numeric dialog input active (TS dialogInputOpen, P_COUNTDIALOG). */
+    var dialogInputOpen = false
+    var dialogInput = ""
+
+    /** Item "use" mode (TS useMode/objSelected*): name shown in menus. */
+    var usedItemName: String? = null
+
+    /** Obj id of the held (Use-armed) item, for OPHELDU. */
+    var usedItemObj = -1
+
+    /** Drop the Use-armed state (target sent or cancelled). */
+    fun clearHeldItem() {
+        usedItemName = null
+        usedItemObj = -1
+        usedItemSlot = -1
+        usedItemCom = -1
+    }
+    var usedItemSlot = -1
+    var usedItemCom = -1
+
+    /**
+     * Spell target mode (TS `targetMode`/`targetComId`/`targetMask`/
+     * `targetOp`, set by a `buttontype=target` press — TS TGT_BUTTON). The
+     * world menu swaps to "Cast X on Y" entries while armed; a tap outside
+     * the viewport disarms (mobile cancel, TS right-click equivalent).
+     */
+    var targetMode = false
+        private set
+    var targetComId = -1
+        private set
+    var targetMask = 0
+        private set
+
+    /** Spell op phrase, e.g. "Cast Wind Strike at" (TS `targetOp`). */
+    var targetOp = ""
+        private set
+
+    /** Arm a spell target (TS TGT_BUTTON: verb split around its space). */
+    fun startTarget(com: IfType) {
+        val verb = com.targetVerb ?: "Cast"
+        val prefix = verb.substringBefore(' ')
+        val suffix = verb.substringAfter(' ', "")
+        targetOp = (
+            prefix + " " + (com.targetBase ?: "") +
+                if (suffix.isNotEmpty()) " $suffix" else ""
+            ).trim()
+        targetComId = com.id
+        targetMask = com.targetMask
+        targetMode = true
+        clearHeldItem() // TS: useMode = 0 when a target mode arms
+        revision++
+    }
+
+    /** Disarm the spell target (TS `targetMode = 0` on pick/cancel). */
+    fun clearTarget() {
+        if (!targetMode) return
+        targetMode = false
+        targetComId = -1
+        targetMask = 0
+        revision++
+    }
+
+    /** Redraw bookkeeping the shell polls (TS redrawSide/chat/icons). */
+    var revision = 0
+        private set
+
+    fun bump() {
+        revision++
+    }
+
+    /** Local player absolute tile (route head + zone base; getIfVar coordx/z). */
+    private fun tileX(): Int = entities?.let { (it.localPlayer.routeX[0] + session.snapshot.zoneX * 64) shr 7 } ?: 0
+
+    private fun tileZ(): Int = entities?.let { (it.localPlayer.routeZ[0] + session.snapshot.zoneZ * 64) shr 7 } ?: 0
+
+    /** Media sprites the interface layer draws directly. */
+    var invBack: Pix8? = null
+        private set
+    var chatBack: Pix8? = null
+        private set
+    var scrollbar1: Pix8? = null
+        private set
+    var scrollbar2: Pix8? = null
+        private set
+
+    /** Tab sprites (`sideicons` pack, TS 331/1054); slot 7 has no sprite. */
+    val sideIcons = arrayOfNulls<Pix8>(14)
+
+    /** TS `Client.p11` — font for inventory slot counts (TS IfType.init fonts[0]). */
+    var invCountFont: PixFont? = null
+        private set
+
+    /** Load interface definitions + media sprites + fonts (TS 1227/1084). */
+    fun loadMedia(interfaces: JagFile, media: JagFile, fonts: Array<PixFont?>?) {
+        IfType.init(interfaces, media, fonts)
+        // TS IfType.init order: [p11, p12, b12, q8] — index 0 is p11, the
+        // font inventory counts draw with (TS 10578 this.p11).
+        invCountFont = fonts?.getOrNull(0)
+        runCatching { invBack = Pix8.depack(media, "invback") }
+        runCatching { chatBack = Pix8.depack(media, "chatback") }
+        runCatching { scrollbar1 = Pix8.depack(media, "scrollbar1") }
+        runCatching { scrollbar2 = Pix8.depack(media, "scrollbar2") }
+        for (i in 0 until 13) {
+            runCatching { sideIcons[i] = Pix8.depack(media, "sideicons", i) } // TS 1054
+        }
+    }
+
+    // === packets (GameSession routes the IF_*/INV_*/VARP_* opcodes) ======
+    @Suppress("CyclomaticComplexMethod", "LongMethod")
+    fun handle(opcode: Int, pkt: Packet): Boolean {
+        when (opcode) {
+            ServerProt.TUT_OPEN -> {
+                // 377: p2_alt1(component) — tutorial overlay root (TUT_OPEN
+                // from start_tutorial; 65535/-1 closes it, TS 6557/1933)
+                var comId = pkt.g2_alt1()
+                if (comId == 65535) {
+                    comId = -1
+                }
+                tutComId = comId
+                revision++
+            }
+            ServerProt.IF_OPENCHAT -> {
+                val comId = pkt.g2()
+                android.util.Log.i("LC377DBG", "if OPENCHAT modal=$comId")
+                ifAnimReset(comId)
+                sideModalId = -1
+                chatModalId = comId
+                mainModalId = -1
+                resumedPauseButton = false
+            }
+            ServerProt.IF_OPENMAIN_SIDE -> {
+                val mainComId = pkt.g2_alt2()
+                val sideComId = pkt.g2_alt3()
+                android.util.Log.i("LC377DBG", "if OPENMAIN_SIDE main=$mainComId side=$sideComId")
+                chatModalId = -1
+                dialogInputOpen = false
+                mainModalId = mainComId
+                sideModalId = sideComId
+                resumedPauseButton = false
+            }
+            ServerProt.IF_CLOSE -> {
+                android.util.Log.i("LC377DBG", "if CLOSE (chat was $chatModalId)")
+                sideModalId = -1
+                chatModalId = -1
+                dialogInputOpen = false
+                mainModalId = -1
+                resumedPauseButton = false
+            }
+            ServerProt.IF_OPENMAIN -> {
+                val comId = pkt.g2_alt3()
+                android.util.Log.i("LC377DBG", "if OPENMAIN $comId")
+                ifAnimReset(comId)
+                sideModalId = -1
+                chatModalId = -1
+                dialogInputOpen = false
+                mainModalId = comId
+                resumedPauseButton = false
+            }
+            ServerProt.IF_OPENSIDE -> {
+                val comId = pkt.g2_alt3()
+                android.util.Log.i("LC377DBG", "if OPENSIDE $comId")
+                ifAnimReset(comId)
+                chatModalId = -1
+                dialogInputOpen = false
+                sideModalId = comId
+                mainModalId = -1
+                resumedPauseButton = false
+            }
+            ServerProt.IF_OPENOVERLAY -> {
+                val comId = pkt.g2b()
+                if (comId >= 0) {
+                    ifAnimReset(comId)
+                }
+                mainOverlayId = comId
+            }
+            ServerProt.IF_OPENFULL -> {
+                // 377: p2_alt1(overlay), p2_alt2(main)
+                val overlayComId = pkt.g2_alt1()
+                val mainComId = pkt.g2_alt2()
+                ifAnimReset(mainComId)
+                mainModalId = mainComId
+                mainOverlayId = overlayComId
+            }
+            ServerProt.IF_SETTAB -> {
+                // 377: p1_alt3(tab), p2_alt2(comId); 65535 -> none
+                val icon = pkt.g1_alt3()
+                var comId = pkt.g2_alt2()
+                if (comId == 65535) {
+                    comId = -1
+                }
+                if (icon in sideIcon.indices) {
+                    sideIcon[icon] = comId
+                }
+            }
+            ServerProt.IF_SETTAB_ACTIVE -> activeIcon = pkt.g1_alt2()
+            ServerProt.IF_SETCOLOUR -> {
+                val com = IfType.list[pkt.g2()] ?: return true
+                val colour = pkt.g2_alt2()
+                val r = (colour shr 10) and 0x1f
+                val g = (colour shr 5) and 0x1f
+                val b = colour and 0x1f
+                com.colour = (r shl 19) + (g shl 11) + (b shl 3)
+            }
+            ServerProt.IF_SETHIDE -> {
+                // 377: pbool first, then com
+                val hide = pkt.g1() == 1
+                val com = IfType.list[pkt.g2()] ?: return true
+                com.hide = hide
+            }
+            ServerProt.IF_SETOBJECT -> {
+                // 377: p2(zoom), p2_alt1(obj), p2_alt3(com)
+                val zoom = pkt.g2()
+                val objId = pkt.g2_alt1()
+                val com = IfType.list[pkt.g2_alt3()] ?: return true
+                if (objId != 65535) {
+                    val type = ObjType.list(objId)
+                    com.model1Type = 4
+                    com.model1Id = objId
+                    com.modelXAn = type.xan2d
+                    com.modelYAn = type.yan2d
+                    com.modelZoom = (type.zoom2d * 100) / zoom
+                } else {
+                    com.model1Type = 0
+                }
+            }
+            ServerProt.IF_SETMODEL -> {
+                // 377: p2_alt3(model), p2_alt3(com)
+                val modelId = pkt.g2_alt3()
+                val com = IfType.list[pkt.g2_alt3()] ?: return true
+                com.model1Type = 1
+                com.model1Id = modelId
+            }
+            ServerProt.IF_SETANIM -> {
+                val com = IfType.list[pkt.g2_alt3()] ?: return true
+                val seqId = pkt.g2b_alt2()
+                com.modelAnim = seqId
+                if (seqId == -1) {
+                    com.animFrame = 0
+                    com.animCycle = 0
+                }
+            }
+            ServerProt.IF_SETPLAYERHEAD -> {
+                val com = IfType.list[pkt.g2_alt3()] ?: return true
+                val lp = entities?.localPlayer
+                if (lp != null) {
+                    com.model1Type = 3
+                    com.model1Id =
+                        (lp.colour[0] shl 24) + (lp.colour[4] shl 18) +
+                            (lp.appearance[0] shl 12) + (lp.appearance[8] shl 6) + lp.appearance[11]
+                }
+            }
+            ServerProt.IF_SETTEXT -> {
+                val com = IfType.list[pkt.g2_alt3()] ?: return true
+                com.text = pkt.gjstr()
+            }
+            ServerProt.IF_SETNPCHEAD -> {
+                // 377: p2_alt2(npc), p2_alt1(com)
+                val npcId = pkt.g2_alt2()
+                val com = IfType.list[pkt.g2_alt1()] ?: return true
+                com.model1Type = 2
+                com.model1Id = npcId
+            }
+            ServerProt.IF_SETPOSITION -> {
+                // 377: p2_alt1(y), p2_alt1(x), p2(com)
+                val y = pkt.g2b_alt1()
+                val x = pkt.g2b_alt1()
+                val com = IfType.list[pkt.g2()] ?: return true
+                com.x = x
+                com.y = y
+            }
+            ServerProt.IF_SETSCROLLPOS -> {
+                val com = IfType.list[pkt.g2()] ?: return true
+                var pos = pkt.g2_alt3()
+                if (com.type == rs.lostcity.client377.game.config.ComponentType.TYPE_LAYER) {
+                    if (pos < 0) {
+                        pos = 0
+                    }
+                    if (pos > com.scrollHeight - com.height) {
+                        pos = com.scrollHeight - com.height
+                    }
+                    com.scrollPos = pos
+                }
+            }
+            ServerProt.IF_SETANGLE -> {
+                // 377: p2_alt2(xan), p2_alt3(com), p2_alt2(zoom), p2_alt1(yan)
+                val xan = pkt.g2_alt2()
+                val com = IfType.list[pkt.g2_alt3()] ?: return true
+                val zoom = pkt.g2_alt2()
+                val yan = pkt.g2_alt1()
+                com.modelXAn = xan
+                com.modelYAn = yan
+                com.modelZoom = zoom
+            }
+            ServerProt.UPDATE_INV_FULL -> {
+                val com = IfType.list[pkt.g2()] ?: return true
+                val invType = com.linkObjType ?: return true
+                val invNumber = com.linkObjNumber ?: return true
+                val size = pkt.g2()
+                for (i in 0 until size) {
+                    // 377: p2_alt3(id+1), p1_alt2(count), 255 -> p4_alt1
+                    invType[i] = pkt.g2_alt3()
+                    var count = pkt.g1_alt2()
+                    if (count == 255) {
+                        count = pkt.g4_alt1()
+                    }
+                    invNumber[i] = count
+                }
+                for (i in size until invType.size) {
+                    invType[i] = 0
+                    invNumber[i] = 0
+                }
+            }
+            ServerProt.UPDATE_INV_PARTIAL -> {
+                val com = IfType.list[pkt.g2()] ?: return true
+                val invType = com.linkObjType ?: return true
+                val invNumber = com.linkObjNumber ?: return true
+                while (pkt.pos < pkt.data.size) {
+                    val slot = pkt.g2Smart()
+                    val id = pkt.g2()
+                    var count = pkt.g1()
+                    if (count == 255) {
+                        count = pkt.g4()
+                    }
+                    if (slot in invType.indices) {
+                        invType[slot] = id
+                        invNumber[slot] = count
+                    }
+                }
+            }
+            ServerProt.UPDATE_INV_STOP_TRANSMIT -> {
+                val com = IfType.list[pkt.g2_alt1()] ?: return true
+                val invType = com.linkObjType ?: return true
+                for (i in invType.indices) {
+                    invType[i] = 0
+                }
+            }
+            ServerProt.VARP_SMALL -> {
+                // 377: p2_alt2(varp), p1_alt3(value)
+                val varp = pkt.g2_alt2()
+                val value = pkt.g1b_alt3()
+                if (varp in vars.indices) {
+                    varServ[varp] = value
+                    if (vars[varp] != value) {
+                        vars[varp] = value
+                        clientVar(varp)
+                    }
+                }
+            }
+            ServerProt.VARP_LARGE -> {
+                // 377: p4_alt3(value) FIRST, then p2_alt1(varp)
+                val value = pkt.g4_alt3()
+                val varp = pkt.g2_alt1()
+                if (varp in vars.indices) {
+                    varServ[varp] = value
+                    if (vars[varp] != value) {
+                        vars[varp] = value
+                        clientVar(varp)
+                    }
+                }
+            }
+            ServerProt.P_COUNTDIALOG -> {
+                dialogInputOpen = true
+                dialogInput = ""
+            }
+            else -> return false
+        }
+        revision++
+        return true
+    }
+
+    /** TS `ifAnimReset`: park a panel's animations. */
+    private fun ifAnimReset(id: Int) {
+        val parent = IfType.list.getOrNull(id) ?: return
+        val children = parent.children ?: return
+        for (child in children) {
+            IfType.list[child]?.animFrame = 0
+        }
+    }
+
+    // === var bit / VM =====================================================
+    /** VarBit value for getIfVar opcode 14 / getIfActive opcode 31. */
+    private fun getVarbit(id: Int): Int {
+        val varbit = VarBitType.list.getOrNull(id) ?: return 0
+        val value = getVar(varbit.basevar)
+        val start = varbit.startbit
+        val end = varbit.endbit
+        var mask = 0
+        for (i in 0..(end - start)) {
+            mask = (mask shl 1) or 1
+        }
+        return (value shr start) and mask
+    }
+
+    /**
+     * TS `getIfVar`: the tiny numeric opcode stream carried on a component
+     * (`%1`..`%5` text substitution, scriptComparator conditions).
+     */
+    @Suppress("CyclomaticComplexMethod")
+    fun getIfVar(com: IfType, scriptId: Int): Int {
+        val scripts = com.scripts ?: return -2
+        if (scriptId >= scripts.size) {
+            return -2
+        }
+        val script = scripts[scriptId] ?: return -1
+        var acc = 0
+        var pc = 0
+        var arithmetic = 0
+        try {
+            while (pc < script.size) {
+                var register = 0
+                var nextArithmetic = 0
+                when (val op = script[pc++]) {
+                    0 -> return acc
+                    1 -> register = session.snapshot.statEffective[script[pc++]]
+                    2 -> register = session.snapshot.statBase[script[pc++]]
+                    3 -> register = session.snapshot.statXp[script[pc++]]
+                    4 -> {
+                        // inv_count {com} {obj}
+                        val inv = IfType.list.getOrNull(script[pc++])
+                        val obj = script[pc++]
+                        if (inv != null && obj >= 0 && obj < ObjType.numDefinitions && !ObjType.list(obj).members) {
+                            val type = inv.linkObjType ?: IntArray(0)
+                            val number = inv.linkObjNumber ?: IntArray(0)
+                            for (i in type.indices) {
+                                if (type[i] == obj + 1) {
+                                    register += number.getOrElse(i) { 0 }
+                                }
+                            }
+                        }
+                    }
+                    5 -> register = getVar(script[pc++])
+                    6 -> register = GameSession.LEVEL_EXPERIENCE[session.snapshot.statBase[script[pc++]] - 1]
+                    7 -> register = (getVar(script[pc++]) * 100) / 46875
+                    8 -> register = entities?.localPlayer?.combatLevel ?: 0
+                    9 -> for (i in 0 until GameSession.SKILL_COUNT) {
+                        register += session.snapshot.statBase[i]
+                    }
+                    10 -> {
+                        // inv_contains {com} {obj}
+                        val inv = IfType.list.getOrNull(script[pc++])
+                        val obj = script[pc++] + 1
+                        if (inv != null && obj >= 0 && obj < ObjType.numDefinitions && !ObjType.list(obj - 1).members) {
+                            val type = inv.linkObjType ?: IntArray(0)
+                            for (i in type.indices) {
+                                if (type[i] == obj) {
+                                    register = 999999999
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    11 -> register = session.snapshot.runEnergy
+                    12 -> register = session.snapshot.runWeight
+                    13 -> {
+                        val varp = getVar(script[pc++])
+                        val lsb = script[pc++]
+                        register = if (varp and (1 shl lsb) == 0) 0 else 1
+                    }
+                    14 -> register = getVarbit(script[pc++])
+                    15 -> nextArithmetic = 1
+                    16 -> nextArithmetic = 2
+                    17 -> nextArithmetic = 3
+                    18 -> register = tileX()
+                    19 -> register = tileZ()
+                    20 -> register = script[pc++]
+                    else -> throw IllegalArgumentException("getIfVar opcode $op")
+                }
+                if (nextArithmetic == 0) {
+                    acc = when (arithmetic) {
+                        0 -> acc + register
+                        1 -> acc - register
+                        2 -> if (register != 0) acc / register else acc
+                        3 -> acc * register
+                        else -> acc
+                    }
+                    arithmetic = 0
+                } else {
+                    arithmetic = nextArithmetic
+                }
+            }
+        } catch (_: RuntimeException) {
+            return -1
+        } catch (_: IndexOutOfBoundsException) {
+            return -1
+        }
+        return -1
+    }
+
+    /** TS `getIfActive`: comparator semantics return false on mismatch. */
+    fun getIfActive(com: IfType): Boolean {
+        val cmp = com.scriptComparator ?: return false
+        for (i in cmp.indices) {
+            val operand = com.scriptOperand ?: return false
+            val value = getIfVar(com, i)
+            when (cmp[i]) {
+                2 -> if (value >= operand[i]) return false
+                3 -> if (value <= operand[i]) return false
+                4 -> if (value == operand[i]) return false
+                else -> if (value != operand[i]) return false
+            }
+        }
+        return true
+    }
+
+    /**
+     * TS `inf` / `invNumber` / `niceNumber` display helpers for interface text.
+     */
+    fun inf(value: Int): String = if (value < 999999999) value.toString() else "*"
+
+    fun invNumber(amount: Int): String = when {
+        amount < 100000 -> amount.toString()
+        amount < 10000000 -> (amount / 1000).toString() + "K"
+        else -> (amount / 1000000).toString() + "M"
+    }
+
+    // === sends (TS doAction equivalents for interface actions) ============
+    private fun out(opcode: Int): Packet? {
+        val login = session.login ?: return null
+        return login.beginOut(opcode)
+    }
+
+    private fun flush() {
+        session.login?.flushOut()
+    }
+
+    /** IF_BUTTON for [com] (TS 9652-9682 with the clientButton guard). */
+    fun sendIfButton(com: IfType) {
+        if (!clientButton(com)) {
+            android.util.Log.i("LC377DBG", "-> IF_BUTTON com=${com.id}")
+            out(ClientProt.IF_BUTTON)?.p2(com.id)
+            flush()
+        }
+    }
+
+    /** OPHELD[1..5] on an inventory slot (TS 9451-9471 field variants). */
+    fun sendOpHeld(op: Int, comId: Int, slot: Int, objId: Int) {
+        val pkt = out(
+            when (op) {
+                1 -> ClientProt.OPHELD1
+                2 -> ClientProt.OPHELD2
+                3 -> ClientProt.OPHELD3
+                4 -> ClientProt.OPHELD4
+                else -> ClientProt.OPHELD5
+            },
+        ) ?: return
+        // TS doAction 9449-9470: each OPHELDn uses its own byte-order variant
+        // AND field order (a=objId, b=slot, c=comId) — plain p2 mis-encodes.
+        when (op) {
+            1 -> { pkt.p2_alt2(comId); pkt.p2_alt1(slot); pkt.p2_alt1(objId) }
+            2 -> { pkt.p2_alt1(comId); pkt.p2_alt1(objId); pkt.p2_alt2(slot) }
+            3 -> { pkt.p2_alt3(slot); pkt.p2_alt3(objId); pkt.p2_alt1(comId) }
+            4 -> { pkt.p2_alt1(slot); pkt.p2_alt2(objId); pkt.p2(comId) }
+            else -> { pkt.p2_alt1(slot); pkt.p2_alt3(objId); pkt.p2_alt3(comId) }
+        }
+        flush()
+    }
+
+    /** INV_BUTTON[1..5] on an inventory slot (TS 9616-9636 field variants). */
+    fun sendInvButton(op: Int, comId: Int, slot: Int, objId: Int) {
+        val pkt = out(
+            when (op) {
+                1 -> ClientProt.INV_BUTTON1
+                2 -> ClientProt.INV_BUTTON2
+                3 -> ClientProt.INV_BUTTON3
+                4 -> ClientProt.INV_BUTTON4
+                else -> ClientProt.INV_BUTTON5
+            },
+        ) ?: return
+        when (op) {
+            1 -> { pkt.p2(comId); pkt.p2b(slot); pkt.p2(objId) }
+            2 -> { pkt.p2(comId); pkt.p2b(objId); pkt.p2b(slot) }
+            3 -> { pkt.p2b(slot); pkt.p2(comId); pkt.p2(objId) }
+            4 -> { pkt.p2b(slot); pkt.p2(objId); pkt.p2b(comId) }
+            else -> { pkt.p2(objId); pkt.p2(comId); pkt.p2b(slot) }
+        }
+        flush()
+    }
+
+    /** INV_BUTTOND: drop the item in a slot (TS 2325-2340). */
+    fun sendDrop(comId: Int, slot: Int, objId: Int) {
+        val pkt = out(ClientProt.INV_BUTTOND) ?: return
+        pkt.p2(slot)
+        pkt.p2(objId)
+        pkt.p2b(comId)
+        flush()
+    }
+
+    /** CLOSE_MODAL (TS closeModal). */
+    fun sendCloseModal() {
+        android.util.Log.i("LC377DBG", "-> CLOSE_MODAL")
+        out(ClientProt.CLOSE_MODAL) ?: return
+        flush()
+    }
+
+    /**
+     * Click-to-continue while a script is paused on P_PAUSEBUTTON (the 377
+     * NPC dialogue flow: chatnpc opens a chat modal whose continue button
+     * sends RESUME_PAUSEBUTTON once per pause, TS MiniMenuAction.PAUSE_BUTTON).
+     */
+    fun resumePauseDialog() {
+        if (resumedPauseButton) return
+        sendResumePauseButton()
+        resumedPauseButton = true
+        revision++
+    }
+
+    /** True when the open chat modal carries a BUTTON_CONTINUE component. */
+    fun pauseDialogOpen(): Boolean {
+        val id = chatModalId
+        if (id == -1) return false
+        val root = IfType.list.getOrNull(id) ?: return false
+        return hasContinueButton(root)
+    }
+
+    private fun hasContinueButton(com: IfType): Boolean {
+        if (com.buttonType == 6) return true
+        val kids = com.children ?: return false
+        for (cid in kids) {
+            val child = IfType.list.getOrNull(cid) ?: continue
+            if (hasContinueButton(child)) return true
+        }
+        return false
+    }
+
+    /** RESUME_PAUSEBUTTON for the active pause dialog (TS 9696: p2 only). */
+    fun sendResumePauseButton() {
+        android.util.Log.i("LC377DBG", "-> RESUME_PAUSEBUTTON com=$pauseButtonCom")
+        val pkt = out(ClientProt.RESUME_PAUSEBUTTON) ?: return
+        pkt.p2(pauseButtonCom)
+        flush()
+    }
+
+    /**
+     * RESUME_P_COUNTDIALOG: continue/resume the open script dialog (engine
+     * ResumePCountDialogDecoder reads g4 only; wire is p4(value), 4 bytes).
+     * Dialogue chains (message/countdialog procs) advance one line per send.
+     */
+    fun sendCountDialog(value: Int) {
+        val pkt = out(ClientProt.RESUME_P_COUNTDIALOG) ?: return
+        pkt.p4(value)
+        flush()
+        dialogInputOpen = false
+        revision++
+    }
+
+    /** TUT_CLICKSIDE for a side-tab click while tutorial island is active. */
+    fun sendTutClickSide(tab: Int) {
+        if (tutComId != -1) {
+            out(ClientProt.TUT_CLICKSIDE)?.p1(tab)
+            flush()
+        }
+    }
+
+    fun rememberPauseDialog(comId: Int, param: Int) {
+        pauseButtonCom = comId
+        pauseButtonParam = param
+    }
+
+    /** The pause dialog component id (0 when none). */
+    fun pauseButtonComId(): Int = pauseButtonCom
+
+    /** Pause dialog title text (TS `Client.dialogTitle`). */
+    fun dialogTitle(): String? = pauseButtonName
+
+    /**
+     * Client-side pause-dialog flow (TS `P_COUNTDIALOG`/`RESUME_P_*` pair):
+     * a CONTINUE button submits 0; a count dialog switches the input to
+     * numeric mode and returns false (the UI then collects the number and
+     * calls [sendCountDialog]).
+     */
+    fun submitPauseTap(): Boolean {
+        if (dialogInputOpen) {
+            return false
+        }
+        sendResumePauseButton()
+        return true
+    }
+
+    /** Numeric dialog submit from the UI keyboard path. */
+    fun submitDialogValue(text: String) {
+        val value = text.toIntOrNull() ?: 0
+        sendCountDialog(value)
+    }
+
+    /**
+     * TS `clientComponent` equivalents that drive the settings/friend panels:
+     * the TOGGLE and SELECT button var updates (TS doAction 9652-9682).
+     */
+    fun pressButton(com: IfType) {
+        when (com.buttonType) {
+            ButtonType.BUTTON_TARGET -> startTarget(com) // TS TGT_BUTTON (no IF_BUTTON)
+            3 -> sendCloseModal() // BUTTON_CLOSE
+            6 -> resumePauseDialog() // BUTTON_CONTINUE (TS PAUSE_BUTTON)
+            4 -> { // BUTTON_TOGGLE: xor the script-selected bit
+                val scripts = com.scripts
+                if (scripts != null && scripts.isNotEmpty() && scripts[0] != null && scripts[0]!!.isNotEmpty()) {
+                    val varp = scripts[0]!![0]
+                    val flip = if (getIfActive(com)) 0 else 1
+                    vars[varp] = vars[varp] xor (1 shl flip)
+                    clientVar(varp)
+                    revision++
+                }
+                sendIfButton(com)
+            }
+            5 -> { // BUTTON_SELECT: assign the comparator operand
+                val scripts = com.scripts
+                if (scripts != null && scripts.isNotEmpty() && scripts[0] != null && scripts[0]!!.isNotEmpty()) {
+                    val varp = scripts[0]!![0]
+                    vars[varp] = com.scriptOperand?.getOrNull(0) ?: 0
+                    clientVar(varp)
+                    revision++
+                }
+                sendIfButton(com)
+            }
+            else -> sendIfButton(com)
+        }
+    }
+
+    /**
+     * Item-menu composition for a component press — the TS
+     * `addComponentOptions` TYPE_INV branch (Client 10278-10385). The
+     * container's scripted verbs (`com.iop` → INV_BUTTON) and the object's
+     * own verbs (`obj.iop` → OPHELD) are MERGED, each entry remembering the
+     * packet it rides; `objOps` adds the Drop default and `objUse` the
+     * "Use" held-item arm, with Examine always last.
+     *
+     * ORDER — the reference renders menus through `buildMinimenu`: a bubble
+     * sort moves priority-`MiniMenuAction` entries (the >1000 examine /
+     * cancel class, see the enum's classic priority values) to the front of
+     * the array and the draw loop paints the array in reverse, so the
+     * visible top-to-bottom order is the insertion order reversed with
+     * examine pinned at the bottom:
+     * `iop[0..2]`, "Use" (it is inserted between the TS iop3/iop2 loops),
+     * `iop[3]`, `iop[4]`/Drop, the container verbs (op1 first), Examine —
+     * i.e. Eat/Wield first, then Use, Drop, Examine. A future menu swap
+     * (cf. webclient289 `qol/plugins/MenuSwapper.ts`) should permute THIS
+     * list only after this default composition, keeping every entry's
+     * action+op intact.
+     */
+    fun runItemMenuEntries(com: IfType, slot: Int): List<ItemMenuEntry> {
+        val invType = com.linkObjType ?: return emptyList()
+        if (slot < 0 || slot >= invType.size || invType[slot] <= 0) {
+            return emptyList()
+        }
+        val obj = ObjType.list(invType[slot] - 1)
+        val name = obj.name ?: ""
+        val entries = ArrayList<ItemMenuEntry>()
+        val held = usedItemName
+        if (held != null) {
+            // TS use-mode: the menu collapses to the single use-with entry.
+            entries.add(ItemMenuEntry("Use $held with $name", ItemMenuAction.USE_HELD_ON, 0))
+            return entries
+        }
+        val iop = obj.iop
+        fun verb(op: Int): String? =
+            iop?.getOrNull(op)?.takeUnless { it.isEmpty() || it == "Hidden" }
+        if (com.objOps) {
+            // Visible: iop0, iop1, iop2, then "Use", then iop3, iop4/Drop.
+            for (op in 0..2) {
+                val v = verb(op) ?: continue
+                entries.add(ItemMenuEntry(verbLabel(v, name), ItemMenuAction.OPHELD, op + 1))
+            }
+        }
+        if (com.objUse) {
+            entries.add(ItemMenuEntry("Use @lre@$name", ItemMenuAction.USE_ARM, 0))
+        }
+        if (com.objOps) {
+            verb(3)?.let {
+                entries.add(ItemMenuEntry(verbLabel(it, name), ItemMenuAction.OPHELD, 4))
+            }
+            val v4 = verb(4)
+            if (v4 != null) {
+                entries.add(ItemMenuEntry(verbLabel(v4, name), ItemMenuAction.OPHELD, 5))
+            } else {
+                // TS 10313: items with no op5 verb still offer Drop.
+                entries.add(ItemMenuEntry("Drop @lre@$name", ItemMenuAction.OPHELD, 5))
+            }
+        }
+        for (op in 0..4) {
+            val v = com.iop?.getOrNull(op)?.takeUnless { it.isEmpty() || it == "Hidden" } ?: continue
+            entries.add(ItemMenuEntry(verbLabel(v, name), ItemMenuAction.INV_BUTTON, op + 1))
+        }
+        entries.add(ItemMenuEntry("Examine @lre@$name", ItemMenuAction.EXAMINE, 0))
+        return itemMenuSwap?.invoke(entries) ?: entries
+    }
+
+    /**
+     * Optional menu-entry swap hook — the touch-shell seam for a QoL menu
+     * swapper (TS `qol/plugins/MenuSwapper.ts`). Applied only to the
+     * composed list, whose entries are self-describing (each carries its
+     * packet action + op), so a permutation can never split a label from
+     * its dispatch. `null` (the default) keeps menus exactly as the TS
+     * client composes them; see [MenuSwapper] for the rule engine.
+     */
+    var itemMenuSwap: ((List<ItemMenuEntry>) -> List<ItemMenuEntry>)? = null
+
+    /** Verb + highlighted object name (TS `iop[op] + ' @lre@' + obj.name`). */
+    private fun verbLabel(verb: String, name: String): String =
+        if (verb.contains("%col")) verb.replace("%col", name) else "$verb @lre@$name"
+
+    /** Menu labels top-to-bottom for display (TS menu order). */
+    fun runItemMenuLabels(com: IfType, slot: Int): List<String> =
+        runItemMenuEntries(com, slot).map { it.label }
+
+    /**
+     * Run the item-menu entry the user picked (TS `doAction`): object verbs
+     * ride OPHELD[op], container verbs INV_BUTTON[op], "Use" arms the
+     * held-item selection client-side, and any pick while an item is held
+     * rides OPHELDU (USEHELD_ONHELD). Examine is client-local (the caller
+     * prints the description).
+     */
+    fun runItemMenu(com: IfType, slot: Int, menuIndex: Int, label: String? = null) {
+        val invType = com.linkObjType ?: return
+        com.linkObjNumber ?: return
+        if (slot < 0 || slot >= invType.size) {
+            return
+        }
+        val objId = invType[slot] - 1
+        val entry = runItemMenuEntries(com, slot).getOrNull(menuIndex) ?: return
+        if (entry.action != ItemMenuAction.USE_ARM && usedItemName != null && usedItemSlot != -1) {
+            // USEHELD_ONHELD: 377 rides OPHELDU, TS 9565 field order:
+            // p2(targetObj) p2_alt1(heldSlot) p2_alt1(heldObj) p2_alt3(heldCom)
+            // p2_alt2(targetSlot) p2_alt2(targetCom)
+            val pkt = out(ClientProt.OPHELDU) ?: return
+            pkt.p2(objId)
+            pkt.p2_alt1(usedItemSlot)
+            pkt.p2_alt1(usedItemObj)
+            pkt.p2_alt3(usedItemCom)
+            pkt.p2_alt2(slot)
+            pkt.p2_alt2(com.id)
+            flush()
+            usedItemName = null
+            usedItemSlot = -1
+            usedItemCom = -1
+            usedItemObj = -1
+            return
+        }
+        when (entry.action) {
+            ItemMenuAction.USE_ARM -> {
+                // TS USEHELD_START: arm the held-item selection, client-local.
+                usedItemName = ObjType.list(objId).name
+                usedItemObj = objId
+                usedItemSlot = slot
+                usedItemCom = com.id
+            }
+            ItemMenuAction.OPHELD -> sendOpHeld(entry.op, com.id, slot, objId)
+            ItemMenuAction.INV_BUTTON -> sendInvButton(entry.op, com.id, slot, objId)
+            ItemMenuAction.EXAMINE, ItemMenuAction.USE_HELD_ON -> Unit // caller / handled above
+        }
+    }
+
+    /** Drop via drag-out semantics (TS `mouseDropItemLoop` INV_BUTTOND). */
+    fun dropFromSlot(com: IfType, slot: Int) {
+        val invType = com.linkObjType ?: return
+        if (slot in invType.indices && invType[slot] > 0) {
+            sendDrop(com.id, slot, invType[slot] - 1)
+        }
+    }
+
+    /**
+     * The component under a press inside [root] at (px, py), or null (TS
+     * mouse-loop hover walk + the `over*ComId` bookkeeping).
+     */
+    fun press(x: Int, y: Int, root: IfType, px: Int, py: Int): IfType? {
+        if (x < px || y < py || x >= px + root.width || y >= py + root.height) {
+            return null
+        }
+        val com = InterfaceRenderer.hitComponent(root, x, y, px, py, 0)
+        pressedCom = com?.id ?: -1
+        return com
+    }
+
+    /** Last pressed component id (menu actions resolve against it). */
+    var pressedCom: Int = -1
+
+    /** Slot of the last item-menu press (menu picks resolve against it). */
+    var pressedSlot: Int = -1
+
+    /** Execute a press: item menus open in the UI layer, buttons fire now.
+     * Returns the item-menu labels when a slot press opened a menu instead. */
+    fun act(com: IfType, slot: Int): List<String>? {
+        if (com.type == rs.lostcity.client377.game.config.ComponentType.TYPE_INV) {
+            return runItemMenuLabels(com, slot)
+        }
+        if (clientButton(com)) {
+            return null
+        }
+        pressButton(com)
+        return null
+    }
+
+    /** Inventory slot at a press inside an inv component (-1 outside). */
+    fun slotAt(com: IfType, x: Int, y: Int, rootX: Int, rootY: Int, scrollY: Int): Int {
+        val invType = com.linkObjType ?: return -1
+        var slot = 0
+        for (row in 0 until com.height) {
+            for (col in 0 until com.width) {
+                var slotX = rootX
+                var slotY = rootY - scrollY
+                slotX += col * (com.marginX + 32) + (com.invBackgroundX?.getOrNull(slot)?.toInt() ?: 0)
+                slotY += row * (com.marginY + 32) + (com.invBackgroundY?.getOrNull(slot)?.toInt() ?: 0)
+                if (x >= slotX && x < slotX + 32 && y >= slotY && y < slotY + 32) {
+                    return if (slot < invType.size) slot else -1
+                }
+                slot++
+            }
+        }
+        return -1
+    }
+
+    /** TS `niceNumber`: bank-style grouped item counts. */
+    fun niceNumber(amount: Int): String {
+        var s = amount.toString()
+        var i = s.length - 3
+        while (i > 0) {
+            s = s.substring(0, i) + "," + s.substring(i)
+            i -= 3
+        }
+        if (s.length > 8) {
+            s = "@gre@" + s.substring(0, s.length - 8) + " million @whi@($s)"
+        } else if (s.length > 4) {
+            s = "@cya@" + s.substring(0, s.length - 4) + "K @whi@($s)"
+        }
+        return " $s"
+    }
+
+
+    /**
+     * TS `clientComponent` (11239, 377 scope): the logout-confirm panel text
+     * and the scripted "Please wait..." placeholder. Friends/ignore lists need
+     * the friend server (out of slice) and stay untouched.
+     */
+    fun clientComponent(com: IfType) {
+        when (com.clientCode) {
+            130 -> {
+                com.text = "Would you like to log out?"
+                com.buttonType = 6
+            }
+            2 -> {
+                com.text = "Please wait..."
+                com.buttonType = 0
+            }
+            else -> Unit
+        }
+    }
+
+    fun clientButton(com: IfType): Boolean {
+        var comId = com.id
+        var changed = false
+        if (pauseButtonName == null && com.clientCode == CC_LOGOUT) {
+            closeDialog()
+            comId = -1
+        } else if (com.clientCode != 0) {
+            changed = true
+            when (com.clientCode) {
+                CC_LOGOUT -> session.close()
+                else -> Unit
+            }
+        }
+        // (BUTTON_TARGET does NOT belong here — TS clientButton has no target
+        // branch; the old resumedPauseButton write suppressed dialog resumes.)
+        return changed && comId == -1
+    }
+
+    /** Close a pause dialog and clear its state (TS closeModal bookkeeping). */
+    fun closeDialog() {
+        pauseButtonName = null
+        pauseButtonParam = 0
+        pauseButtonCom = -1
+        resumedPauseButton = false
+        dialogInputOpen = false
+        mainModalId = -1
+        revision++
+    }
+
+    companion object {
+        const val VAR_COUNT = 2600
+
+        /** ClientCode.CC_LOGOUT (logout button on the settings panel). */
+        const val CC_LOGOUT = 205
+    }
+}
+
+/** What an item-menu entry sends when picked (TS `MiniMenuAction` subset). */
+enum class ItemMenuAction {
+    /** obj.iop verb (or the Drop default) → OPHELD[op]. */
+    OPHELD,
+
+    /** Container scripted verb (com.iop) → INV_BUTTON[op]. */
+    INV_BUTTON,
+
+    /** "Use item" → arm the held-item selection (USEHELD_START). */
+    USE_ARM,
+
+    /** "Use held with item" while an item is selected (USEHELD_ONHELD). */
+    USE_HELD_ON,
+
+    /** Examine — client-local, the caller prints the description. */
+    EXAMINE,
+}
+
+/** One composed item-slot menu entry (see [InterfaceState.runItemMenuEntries]). */
+data class ItemMenuEntry(
+    /** Display label, RS colour tags included (TS menuOption format). */
+    val label: String,
+    val action: ItemMenuAction,
+    /** OPHELD/INV_BUTTON number (1..5); 0 for the local actions. */
+    val op: Int,
+)

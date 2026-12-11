@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The dev world lives on the LAN behind plain http/ws (plan K4).
+     Restrict this to the LAN subnets before any public hosting. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
