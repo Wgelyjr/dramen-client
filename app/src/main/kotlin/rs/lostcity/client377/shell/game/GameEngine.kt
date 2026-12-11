@@ -142,8 +142,15 @@ class GameEngine : ViewModel() {
             // the finger is a menu handle, not a touch marker.
             // long-press over the dock item slot opens its option menu; over
             // the world it opens the click menu (TS right-click)
-            val dl = dockLongPress(x, y)
-            if (!dl) worldTap(x, y, long = true)
+            // v0.31.28 (user: "taps go through the minimap"): the minimap
+            // floats over the full-bleed world, and a finger that lingers
+            // past the long-press time used to open the context menu of the
+            // WORLD behind the widget. The widget takes the press and walks
+            // (same intent as the tap; TS minimap has no right-click).
+            if (!minimapTap(x, y)) {
+                val dl = dockLongPress(x, y)
+                if (!dl) worldTap(x, y, long = true)
+            }
         },
         onLongPressUp = { x, y, moved ->
             // v0.31.23 (user: "removing the finger should not close the
@@ -204,7 +211,10 @@ class GameEngine : ViewModel() {
         rightClickMode = { rightClickMode },
         onDragStart = { x, y ->
             dragInPanel = dockPanelRect?.contains(x, y) == true
-            dragInWorld = worldDst?.contains(x, y) == true
+            // v0.31.28: a drag that starts ON the minimap must not orbit the
+            // camera (the full-bleed world reaches under the widget).
+            dragInWorld = worldDst?.contains(x, y) == true &&
+                minimapRect?.contains(x, y) != true
         },
         onPinchStart = {
             pinchBase = renderZoom
