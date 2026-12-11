@@ -101,43 +101,57 @@ class CacheStore(
 
     /**
      * On-demand file, exactly mirroring the reference worker
-     * (`OnDemandWorker.ts`): the complete served blob — payload +
-     * `[crc:4][version:2]` trailer — is stored on disk unverified after a
-     * fetch (`write(this.db, …)`), and reuse from disk is gated by
-     * [isValid] — the same `getcrc(src, 0, length-2)` check the web client
-     * runs on load (`validate()`). Returns the payload without the trailer,
-     * or `null` when the server reports the file missing.
+     * (`OnDemandWorker.ts`): the served blob is
+     * `[gzipped payload][version:2]`; the complete blob is stored on disk,
+     * reuse is gated by [isValid] (crc over the compressed bytes + trailing
+     * version, web `validate()`), and the payload is GUNZIPped after
+     * stripping the 2-byte trailer (`OnDemand.loop`: `gunzipSync(data
+     * .subarray(0, data.length - 2))`). Returns the unpacked payload, or
+     * `null` when the server reports the file missing.
      */
     suspend fun requestFile(archive: Int, file: Int): ByteArray? {
         bootstrap()
         val disk = File(filesDir(), "$archive/$file.dat")
         if (disk.isFile) {
             val stored = withContext(Dispatchers.IO) { disk.readBytes() }
-            if (isValid(archive, file, stored) && stored.size >= 6) {
-                return stored.copyOfRange(0, stored.size - 6)
+            if (isValid(archive, file, stored)) {
+                return gunzipPayload(archive, file, stored)
             }
         }
 
         val client = demand()
         val blob = client.request(archive, file) ?: return null
-        if (blob.size < 6) throw CacheStoreException("short blob for $archive/$file")
+        if (blob.size < 2) throw CacheStoreException("short blob for $archive/$file")
+        if (!isValid(archive, file, blob)) {
+            throw CacheStoreException("server sent invalid blob for $archive/$file")
+        }
         withContext(Dispatchers.IO) {
             disk.parentFile?.mkdirs()
             disk.writeBytes(blob)
         }
-        return blob.copyOfRange(0, blob.size - 6)
+        return gunzipPayload(archive, file, blob)
+    }
+
+    private fun gunzipPayload(archive: Int, file: Int, blob: ByteArray): ByteArray {
+        val body = blob.copyOfRange(0, blob.size - 2)
+        java.util.zip.GZIPInputStream(body.inputStream()).use { gz ->
+            return gz.readBytes().also {
+                if (it.isEmpty()) throw CacheStoreException("empty gunzip for $archive/$file")
+            }
+        }
     }
 
     /**
-     * The web client's load-time validation:
-     * `crc32(blob, 0, blob.size - 2) == versionlist crc` — the crc covers
-     * the payload *plus* the 4 crc bytes, exactly as
-     * `OnDemandWorker.validate` / `packClientVersionList` compute it.
+     * The web client's load-time validation (`OnDemandWorker.validate`):
+     * `crc32(blob, 0, size-2) == versionlist crc` over the compressed
+     * payload, plus the trailing 2-byte version against the versionlist.
      */
     fun isValid(archive: Int, file: Int, blob: ByteArray): Boolean {
         if (blob.size < 2) return false
-        val expected = versionlists?.crc(archive, file) ?: return false
-        return Packet.getcrc(blob, 0, blob.size - 2) == expected
+        val lists = versionlists ?: return false
+        val trailerPos = blob.size - 2
+        val version = ((blob[trailerPos].toInt() and 0xff) shl 8) or (blob[trailerPos + 1].toInt() and 0xff)
+        return version == lists.version(archive, file) && Packet.getcrc(blob, 0, trailerPos) == lists.crc(archive, file)
     }
 
     private suspend fun demand(): OnDemandClient = mutex.withLock {

@@ -2,6 +2,7 @@ package rs.lostcity.client377.game.client
 
 import rs.lostcity.client377.shell.GameLog
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import rs.lostcity.client377.game.constants.ClientProt
 import rs.lostcity.client377.game.dash3d.BuildArea
@@ -200,6 +201,56 @@ class GameLoop(
 
     /** Background model fetcher (live js5 misses during entity composition). */
     private var fetcher: ModelFetcher? = null
+
+    // ---- audio (music + sfx) ------------------------------------------------
+    /** Own store for the `sounds` jag + on-demand archive 2 (.mid songs). */
+    private var audioStore: rs.lostcity.client377.game.cache.CacheStore? = null
+    private val audioScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob(),
+    )
+
+    /**
+     * Load `sounds.dat` (JagFX synths) and open the song fetcher (on-demand
+     * archive 2). Safe to call once per world after [loadWorld]; failures only
+     * silence the corresponding audio (music and sfx are independent).
+     */
+    suspend fun initAudio() {
+        val dir = cacheStore ?: return
+        if (audioStore != null) return
+        try {
+            val store = rs.lostcity.client377.game.cache.CacheStore(http, base, dir)
+            audioStore = store
+            runCatching {
+                val dat = store.jagFile("sounds").read("sounds.dat")
+                if (dat != null) rs.lostcity.client377.game.sound.AudioEngine.initJagFx(dat)
+            }.onFailure {
+                rs.lostcity.client377.shell.GameLog.w("LC377", "sounds.dat unavailable: ${it.message}")
+            }
+            rs.lostcity.client377.game.sound.AudioEngine.songFetcher = { id ->
+                audioScope.launch {
+                    val bytes = runCatching { store.requestFile(2, id) }
+                        .onFailure {
+                            rs.lostcity.client377.shell.GameLog.w(
+                                "LC377",
+                                "song fetch $id failed: ${it.message}",
+                            )
+                        }
+                        .getOrNull()
+                    rs.lostcity.client377.game.sound.AudioEngine.onSongData(id, bytes)
+                }
+            }
+        } catch (t: Throwable) {
+            rs.lostcity.client377.shell.GameLog.w("LC377", "audio init unavailable: ${t.message}")
+        }
+    }
+
+    /** Release the audio store (song fetcher dies with the world). */
+    fun closeAudio() {
+        rs.lostcity.client377.game.sound.AudioEngine.songFetcher = null
+        audioScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        runCatching { audioStore?.close() }
+        audioStore = null
+    }
 
     val snapshot get() = session?.snapshot
     val connected get() = session != null
@@ -871,6 +922,8 @@ class GameLoop(
         var pumped = 0
         while (pumped < 500 && game.pumpNowait()) pumped++
         heartBeat()
+        // TS `soundsDoQueue` runs once per 20 ms cycle (fx delay + jingle clock)
+        rs.lostcity.client377.game.sound.AudioEngine.tick()
         cyclePhase = "cycle:wait-lock"
         synchronized(ents) {
             cyclePhase = "cycle:ents"
@@ -2197,6 +2250,7 @@ class GameLoop(
         collision = null
         fetcher?.stop()
         fetcher = null
+        closeAudio()
     }
 
     companion object {

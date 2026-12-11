@@ -1,5 +1,6 @@
 package rs.lostcity.client377.game.net
 
+import android.util.Log
 import rs.lostcity.client377.game.constants.ServerProt
 import rs.lostcity.client377.game.constants.ServerZoneProt
 import rs.lostcity.client377.game.io.Packet
@@ -152,7 +153,30 @@ class GameSession(val login: LoginSession?) {
             // TS also routes bare OBJ_*/LOC_* straight to zonePacket (7484-7501)
             ServerZoneProt.OBJ_ADD, ServerZoneProt.OBJ_DEL, ServerZoneProt.OBJ_COUNT, ServerZoneProt.OBJ_REVEAL,
             ServerZoneProt.LOC_ADD_CHANGE, ServerZoneProt.LOC_DEL, ServerZoneProt.LOC_ANIM,
+            ServerZoneProt.SOUND_AREA,
             -> entities?.zonePacket(pkt, opcode)
+
+            // Audio (webclient289 Client.ts 7387-7434): synth effects queue
+            // immediately; the MIDI packets keep the song state machine in
+            // AudioEngine and fetch the .mid via on-demand archive 2.
+            ServerProt.SYNTH_SOUND -> {
+                val id = pkt.g2()
+                val loops = pkt.g1()
+                val delay = pkt.g2()
+                rs.lostcity.client377.game.sound.AudioEngine.onSynthSound(id, loops, delay)
+            }
+
+            ServerProt.MIDI_SONG -> {
+                val song = pkt.g2_alt3()
+                Log.i("LC377", "midi: MIDI_SONG $song")
+                rs.lostcity.client377.game.sound.AudioEngine.onMidiSong(song)
+            }
+
+            ServerProt.MIDI_JINGLE -> {
+                val id = pkt.g2_alt1()
+                val delay = pkt.g3_alt3()
+                rs.lostcity.client377.game.sound.AudioEngine.onMidiJingle(id, delay)
+            }
 
             // Interface packets were already routed above (early branch).
 
@@ -292,7 +316,8 @@ class GameSession(val login: LoginSession?) {
             opcode == ServerZoneProt.OBJ_ADD ||
             opcode == ServerZoneProt.OBJ_DEL ||
             opcode == ServerZoneProt.OBJ_COUNT ||
-            opcode == ServerZoneProt.OBJ_REVEAL
+            opcode == ServerZoneProt.OBJ_REVEAL ||
+            opcode == ServerZoneProt.SOUND_AREA
 
     private fun stash(opcode: Int, bytes: ByteArray) {
         synchronized(pending) {

@@ -51,6 +51,12 @@ class MainActivity : ComponentActivity() {
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
         settings = SettingsRepository(applicationContext)
+        // Audio: load the bundled soundfont off the main thread (a few MB of
+        // assets + SF2 parse); idempotent, and the game queue tolerates it
+        // arriving after the first packets (song fetch replays on arm).
+        Thread({
+            rs.lostcity.client377.game.sound.AudioEngine.initMusic(applicationContext)
+        }, "lc377-audio-init").apply { isDaemon = true; start() }
         setContent {
             LostTheme {
                 AppRoot(activity = this, settings = settings, engine = engine)

@@ -47,7 +47,15 @@ class CacheStoreIntegrationTest {
             val disk = File(store.root, "files/3/0.dat")
             assertTrue("served blob should be on disk", disk.isFile)
             val stored = disk.readBytes()
-            assertArrayEquals("stored bytes must include the trailer verbatim", payload!! + trailerOf(stored), stored)
+            // Reference semantics: blob = [gzipped payload][version:2];
+            // requestFile returns the GUNZIPped payload.
+            assertArrayEquals(
+                "payload must be the gunzipped blob body",
+                java.util.zip.GZIPInputStream(
+                    stored.copyOfRange(0, stored.size - 2).inputStream(),
+                ).readBytes(),
+                payload!!,
+            )
             assertTrue("fresh store must pass reference validation", store.isValid(3, 0, stored))
             assertArrayEquals(payload, store.requestFile(3, 0)) // disk reuse
 
@@ -94,7 +102,4 @@ class CacheStoreIntegrationTest {
             dir.deleteRecursively()
         }
     }
-
-    private fun trailerOf(stored: ByteArray): ByteArray =
-        stored.copyOfRange(stored.size - 6, stored.size)
 }

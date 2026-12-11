@@ -145,6 +145,14 @@ class Packet(val data: ByteArray, var pos: Int = 0) {
             ((data[pos++].toInt() and 0xff) shl 8) or
             (data[pos++].toInt() and 0xff)
 
+    /** TS `g3_alt3`: byte-swapped 3-byte read (MIDI_JINGLE delay). */
+    fun g3_alt3(): Int {
+        val b0 = g1()
+        val b1 = g1()
+        val b2 = g1()
+        return (b1 shl 16) or (b0 shl 8) or b2
+    }
+
     fun g4(): Int =
         ((data[pos++].toInt() and 0xff) shl 24) or
             ((data[pos++].toInt() and 0xff) shl 16) or

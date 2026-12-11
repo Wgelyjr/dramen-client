@@ -1325,6 +1325,24 @@ class EntityUpdates(
                 }
             }
 
+            ServerZoneProt.SOUND_AREA -> {
+                // TS 7808-7828: p1(pos), p2(id), p1(info); play when the local
+                // player is inside the tile radius (tile coords routeX[0]).
+                val pos = dat.g1()
+                val x = zoneUpdateX + ((pos shr 4) and 0x7)
+                val z = zoneUpdateZ + (pos and 0x7)
+                val id = dat.g2()
+                val info = dat.g1()
+                val radius = (info shr 4) and 0xf
+                val loops = info and 0x7
+                val lp = localPlayer
+                if (lp.routeX[0] >= x - radius && lp.routeX[0] <= x + radius &&
+                    lp.routeZ[0] >= z - radius && lp.routeZ[0] <= z + radius
+                ) {
+                    rs.lostcity.client377.game.sound.AudioEngine.onAreaSound(id, loops)
+                }
+            }
+
             else -> {
                 // map anim/projectiles/sounds land with their own slices; the
                 // stream still advances by the generated payload size.

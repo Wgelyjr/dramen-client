@@ -64,6 +64,8 @@ class InterfaceState(
                 }
                 revision++
             }
+            3 -> rs.lostcity.client377.game.sound.AudioEngine.setMusicSetting(vars[id])
+            4 -> rs.lostcity.client377.game.sound.AudioEngine.setSfxSetting(vars[id])
             6 -> chatEffects = vars[id]
             else -> Unit
         }

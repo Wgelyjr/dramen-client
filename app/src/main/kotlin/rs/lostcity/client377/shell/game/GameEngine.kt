@@ -738,6 +738,10 @@ class GameEngine : ViewModel() {
                 }
                 worldStatus.value = "zone ${loop.centreZoneX},${loop.centreZoneZ}"
                 status.value = EngineStatus.CONNECTED
+                // Audio is best-effort and slow only on a cold cache: load
+                // `sounds.dat` + arm the .mid fetcher while frames already
+                // flow (the first MIDI_SONG simply waits on it).
+                launch(kotlinx.coroutines.Dispatchers.IO) { loop.initAudio() }
                 // One watchdog per world: the old thread would otherwise keep
                 // logging phantom STALLs for the dead loop after a re-login.
                 watchdog?.interrupt()
@@ -1117,10 +1121,14 @@ class GameEngine : ViewModel() {
         renderThread = null
     }
 
-    fun pauseRendering() { renderingPaused = true }
+    fun pauseRendering() {
+        renderingPaused = true
+        rs.lostcity.client377.game.sound.AudioEngine.pause()
+    }
 
     fun resumeRendering() {
         renderingPaused = false
+        rs.lostcity.client377.game.sound.AudioEngine.resume()
         healDeadConnection()
     }
 
