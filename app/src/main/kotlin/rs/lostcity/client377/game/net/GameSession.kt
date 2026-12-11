@@ -175,6 +175,7 @@ class GameSession(val login: LoginSession?) {
             ServerProt.MIDI_JINGLE -> {
                 val id = pkt.g2_alt1()
                 val delay = pkt.g3_alt3()
+                Log.i("LC377", "midi: MIDI_JINGLE $id delay=$delay")
                 rs.lostcity.client377.game.sound.AudioEngine.onMidiJingle(id, delay)
             }
 
