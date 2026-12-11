@@ -1,5 +1,6 @@
 package rs.lostcity.client377.game.config
 
+import rs.lostcity.client377.game.dash3d.AnimFrame
 import rs.lostcity.client377.game.io.JagFile
 import rs.lostcity.client377.game.io.Packet
 
@@ -60,7 +61,18 @@ class SeqType {
      */
     fun getDelay(frame: Int): Int {
         val delay = this.delay ?: return 0
+        val frames = this.frames ?: return 0
+
         var d = delay[frame].toInt()
+        if (d == 0) {
+            // TS: a zero frame delay falls back to the AnimFrame transform's
+            // own delay (cached back into `delay`); a missing transform keeps 0.
+            d = AnimFrame.list.getOrNull(frames[frame].toInt() and 0xffff)?.delay ?: 0
+            if (d != 0) {
+                delay[frame] = d.toShort() // TS caches the resolved delay back
+            }
+        }
+
         if (d == 0) {
             d = 1
         }

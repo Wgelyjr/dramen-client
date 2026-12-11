@@ -76,6 +76,7 @@ class Model : ModelSource() {
     var faceColourC: IntArray? = null
 
     var useAABBMouseCheck: Boolean = false
+
     var radius: Int = 0
     var maxDepth: Int = 0
     var minDepth: Int = 0
@@ -975,7 +976,7 @@ class Model : ModelSource() {
         try {
             // try catch for example a model being drawn from 3d can crash like at baxtorian falls
             render2(clipped, picking, typecode)
-        } catch (e: Exception) {
+        } catch (_e: Exception) {
             // empty
         }
     }
@@ -1870,6 +1871,125 @@ class Model : ModelSource() {
         }
 
         /** TS `Model.combineForAnim` — union of several models (multiloc). */
+        /**
+         * TS `Model.combine` (used by spotanim/exactMove overlays, unlike
+         * [combineForAnim] it copies the per-vertex colour triples and
+         * [calcBoundingCylinder]s at the end). A spotanim model has no
+         * `faceColour` table at all — only `faceColourA/B/C` — which is why
+         * compositing one through [combineForAnim] silently colourlessed it
+         * (and, pre-faceColour-guard, threw) — v0.31.26.
+         */
+        fun combine(models: Array<Model?>, count: Int): Model {
+            val combined = Model()
+
+            var copyRenderType = false
+            var copyPriority = false
+            var copyAlpha = false
+            var copyColour = false
+
+            combined.numPoints = 0
+            combined.numFaces = 0
+            combined.numT = 0
+            combined.priority = -1
+
+            for (i in 0 until count) {
+                val model = models[i] ?: continue
+                combined.numPoints += model.numPoints
+                combined.numFaces += model.numFaces
+                combined.numT += model.numT
+
+                if (model.faceRenderType != null) copyRenderType = true
+
+                if (model.facePriority == null) {
+                    if (combined.priority == -1) combined.priority = model.priority
+                    if (combined.priority != model.priority) copyPriority = true
+                } else {
+                    copyPriority = true
+                }
+
+                if (model.faceAlpha != null) copyAlpha = true
+                if (model.faceColour != null) copyColour = true
+            }
+
+            combined.pointX = IntArray(combined.numPoints)
+            combined.pointY = IntArray(combined.numPoints)
+            combined.pointZ = IntArray(combined.numPoints)
+            combined.faceVertexA = IntArray(combined.numFaces)
+            combined.faceVertexB = IntArray(combined.numFaces)
+            combined.faceVertexC = IntArray(combined.numFaces)
+            combined.faceColourA = IntArray(combined.numFaces)
+            combined.faceColourB = IntArray(combined.numFaces)
+            combined.faceColourC = IntArray(combined.numFaces)
+            combined.faceTextureP = IntArray(combined.numT)
+            combined.faceTextureM = IntArray(combined.numT)
+            combined.faceTextureN = IntArray(combined.numT)
+            if (copyRenderType) combined.faceRenderType = IntArray(combined.numFaces)
+            if (copyPriority) combined.facePriority = IntArray(combined.numFaces)
+            if (copyAlpha) combined.faceAlpha = IntArray(combined.numFaces)
+            if (copyColour) combined.faceColour = IntArray(combined.numFaces)
+
+            combined.numPoints = 0
+            combined.numFaces = 0
+            combined.numT = 0
+
+            for (i in 0 until count) {
+                val model = models[i] ?: continue
+                val numPoints = combined.numPoints
+                val numT = combined.numT
+
+                for (v in 0 until model.numPoints) {
+                    combined.pointX[combined.numPoints] = model.pointX[v]
+                    combined.pointY[combined.numPoints] = model.pointY[v]
+                    combined.pointZ[combined.numPoints] = model.pointZ[v]
+                    combined.numPoints++
+                }
+
+                for (f in 0 until model.numFaces) {
+                    combined.faceVertexA[combined.numFaces] = model.faceVertexA[f] + numPoints
+                    combined.faceVertexB[combined.numFaces] = model.faceVertexB[f] + numPoints
+                    combined.faceVertexC[combined.numFaces] = model.faceVertexC[f] + numPoints
+
+                    combined.faceColourA!![combined.numFaces] = model.faceColourA?.getOrNull(f) ?: 0
+                    combined.faceColourB!![combined.numFaces] = model.faceColourB?.getOrNull(f) ?: 0
+                    combined.faceColourC!![combined.numFaces] = model.faceColourC?.getOrNull(f) ?: 0
+
+                    if (copyRenderType) {
+                        val rt = model.faceRenderType
+                        if (rt != null) {
+                            var type = rt[f]
+                            if (type and 0x2 == 0x2) type += numT shl 2
+                            combined.faceRenderType!![combined.numFaces] = type
+                        } // else: TS writes 0 into a freshly-zeroed slot — no-op
+                    }
+
+                    if (copyPriority) {
+                        combined.facePriority!![combined.numFaces] =
+                            model.facePriority?.get(f) ?: model.priority
+                    }
+
+                    if (copyAlpha) {
+                        combined.faceAlpha!![combined.numFaces] = model.faceAlpha?.get(f) ?: 0
+                    }
+
+                    if (copyColour && model.faceColour != null) {
+                        combined.faceColour!![combined.numFaces] = model.faceColour!![f]
+                    }
+
+                    combined.numFaces++
+                }
+
+                for (f in 0 until model.numT) {
+                    combined.faceTextureP[combined.numT] = model.faceTextureP[f] + numPoints
+                    combined.faceTextureM[combined.numT] = model.faceTextureM[f] + numPoints
+                    combined.faceTextureN[combined.numT] = model.faceTextureN[f] + numPoints
+                    combined.numT++
+                }
+            }
+
+            combined.calcBoundingCylinder()
+            return combined
+        }
+
         fun combineForAnim(models: Array<Model?>, count: Int): Model {
             val combined = Model()
 
@@ -1949,7 +2069,11 @@ class Model : ModelSource() {
                         model.faceLabel?.let { combined.faceLabel!![combined.numFaces] = it[f] }
                     }
 
-                    combined.faceColour!![combined.numFaces] = model.faceColour!![f]
+                    // TS tolerate: models without a faceColour table (spotanim
+                    // models) read `undefined` per face and combine as 0; the
+                    // `!!` here used to throw and the render tile's catch hid
+                    // the whole player while a spotanim ran (v0.31.26 fix).
+                    combined.faceColour!![combined.numFaces] = model.faceColour?.getOrNull(f) ?: 0
                     combined.faceVertexA[combined.numFaces] = combined.addPoint(model, model.faceVertexA[f])
                     combined.faceVertexB[combined.numFaces] = combined.addPoint(model, model.faceVertexB[f])
                     combined.faceVertexC[combined.numFaces] = combined.addPoint(model, model.faceVertexC[f])

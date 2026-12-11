@@ -47,7 +47,10 @@ class SpotType {
     fun getTempModel2(): Model? {
         modelCache.find(id.toLong())?.let { return it }
 
-        val model = Model.loadModel(this.model and 0xffff) ?: return null
+        val model = Model.loadModel(this.model and 0xffff) ?: run {
+            android.util.Log.i("LC377DBG", "spotanim $id model ${this.model and 0xffff} miss (requested)")
+            return null
+        }
 
         for (i in 0 until 6) {
             if (recolS[0] != 0) {

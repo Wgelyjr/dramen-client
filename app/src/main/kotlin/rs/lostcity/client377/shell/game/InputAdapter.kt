@@ -57,6 +57,14 @@ class InputAdapter(
     private var twoFingerBaseDist = -1f
 
     private var pinched = false
+
+    /**
+     * Any second finger during this gesture sequence (v0.31.26): lifting
+     * the second finger drops `pointers` to 1, so ACTION_UP could not see
+     * the gesture had been multi-touch — a pinch ending in a quick lift
+     * landed in the single-tap branch and fired a ghost tap.
+     */
+    private var sawMulti = false
     private var dragged = false
     private var longPressFired = false
     // Did the finger slide past tap slop AFTER the long-press opened the
@@ -95,6 +103,7 @@ class InputAdapter(
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 pointers = 1
+                sawMulti = false
                 downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
                 downTime = SystemClock.uptimeMillis()
                 dragged = false; longPressFired = false; pinched = false
@@ -107,7 +116,8 @@ class InputAdapter(
 
             MotionEvent.ACTION_POINTER_DOWN -> {
                 pointers = e.pointerCount
-                if (pointers == 2) {
+                if (pointers >= 2) {
+                    sawMulti = true
                     twoFingerDownTime = SystemClock.uptimeMillis()
                     twoFingerBaseDist = pointerDistance(e)
                     pinched = false
@@ -219,7 +229,8 @@ class InputAdapter(
                 val upX = e.x
                 val upY = e.y
                 val heldMs = SystemClock.uptimeMillis() - downTime
-                val wasMulti = pointers >= 2
+                val wasMulti = sawMulti
+                sawMulti = false
                 pointers = 0
 
                 when {
@@ -244,6 +255,7 @@ class InputAdapter(
             MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(longPressRunnable)
                 pointers = 0
+                sawMulti = false
                 pinchId0 = -1; pinchId1 = -1
                 lastPinchDist = -1f; twoFingerBaseDist = -1f
             }

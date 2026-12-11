@@ -64,7 +64,8 @@ class ModelFetcher(
                         if (blob != null) {
                             Model.unpack(id, LiveMapBuild.decodeBlob(blob))
                         }
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        android.util.Log.i("LC377", "model $id fetch failed: $e")
                         // miss stays a miss; the entity simply renders without the part
                     }
                 }

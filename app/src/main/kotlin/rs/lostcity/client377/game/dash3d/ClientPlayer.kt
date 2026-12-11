@@ -31,6 +31,7 @@ object PlayerUpdate {
  * [setAppearance]/[getTempModel2] like the reference.
  */
 class ClientPlayer : ClientEntity() {
+    private var spotErrLogged = false
     var name: String? = null
     var ready: Boolean = false
     var gender: Int = 0
@@ -150,6 +151,7 @@ class ClientPlayer : ClientEntity() {
             val spotModel = spot.getTempModel2()
 
             if (spotModel != null) {
+              try {
                 val spotFrames = spot.seq?.frames
                 val temp = Model.copyForAnim(
                     spotModel,
@@ -174,7 +176,16 @@ class ClientPlayer : ClientEntity() {
 
                 temp.calculateNormals(spot.ambient + 64, spot.contrast + 850, -30, -50, -30, true)
 
-                model = Model.combineForAnim(arrayOf(model, temp), 2)
+                model = Model.combine(arrayOf(model, temp), 2)
+              } catch (e: Exception) {
+                // TS parity: a model draw that throws must not hide the whole
+                // tile (Model.renderAll catches at the same seam); log once so
+                // a composite regression can't turn into a vanishing entity.
+                if (!spotErrLogged) {
+                    android.util.Log.e("LC377", "spotanim composite failed id=$spotanimId", e)
+                    spotErrLogged = true
+                }
+              }
             }
         }
 

@@ -59,7 +59,7 @@ class ClientNpc : ClientEntity() {
 
                 temp.calculateNormals(spot.ambient + 64, spot.contrast + 850, -30, -50, -30, true)
 
-                model = Model.combineForAnim(arrayOf(model, temp), 2)
+                model = Model.combine(arrayOf(model, temp), 2)
             }
         }
 
