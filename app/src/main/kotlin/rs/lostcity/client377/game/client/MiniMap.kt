@@ -59,25 +59,14 @@ class MiniMap {
     private val compassMaskLengths = IntArray(33)
     private var ready = false
 
-    /**
-     * TS `areaMap` base (2089-2091): `cls()` + `mapback.plotSprite(0,0)` —
-     * the stone bezel the compass + disc sit on. [draw] copies this in
-     * before the rotating blits, exactly like `areaMap.setPixels()`.
-     */
-    private val base = IntArray(FRAME_W * FRAME_H)
-
     val frame = IntArray(FRAME_W * FRAME_H)
     private val alphaBase = IntArray(FRAME_W * FRAME_H)
 
     companion object {
-        /** TS `areaMap` width (mapback sprite width, 172 — not 171). */
-        const val FRAME_W = 172
+        const val FRAME_W = 171
         const val FRAME_H = 156
         private const val MAP_H = 151 // TS minimap disc window rows
         private const val MAX_FN = 512
-
-        /** Compass square in frame coords (tap guard): x < 34 && y < 34. */
-        const val COMPASS_MAX = 34
     }
 
     /** Load the minimap sprite groups (TS 1047-1114) and cut the masks. */
@@ -143,19 +132,9 @@ class MiniMap {
                 alphaBase[x + (r + 5) * FRAME_W] = -0x1000000
             }
         }
-
-        // TS `areaMap` init (2089-2091): cls() + mapback.plotSprite(0,0).
-        // The stone bezel is what the 2003 compass square is drawn ON — the
-        // float widget must keep it (the compass reads as a black void
-        // without it) while still punching the sprite's own transparent
-        // corners out.
-        Pix2D.setPixels(base, FRAME_W, FRAME_H)
-        Pix2D.resetClipping()
-        Pix2D.cls()
-        back.plotSprite(0, 0)
-        for (i in base.indices) {
-            if (base[i] != 0) alphaBase[i] = -0x1000000
-        }
+        // The float widget (user-approved look v0.31.27): NO mapback stone
+        // bezel and no compass-square alpha — the shell's oval clip shows the
+        // disc alone, transparent everywhere else.
         ready = true
     }
 
@@ -384,10 +363,7 @@ class MiniMap {
 
         Pix2D.setPixels(frame, FRAME_W, FRAME_H)
         Pix2D.resetClipping()
-        // TS `areaMap.setPixels()`: restore the bezel base, then the rotating
-        // blits land in the punched hole above it (cls() here would drop the
-        // stone frame and make the compass a floating black square).
-        base.copyInto(frame)
+        Pix2D.cls()
 
         val angle = yaw and 0x7ff
         val lpx = ents.localPlayer.x / 32

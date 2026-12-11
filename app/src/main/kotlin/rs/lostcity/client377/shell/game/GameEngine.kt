@@ -421,11 +421,9 @@ class GameEngine : ViewModel() {
     ): Boolean {
         val r = minimapRect ?: return false
         if (!r.contains(x, y)) return false
-        // outside the round dial (square corner) — consume, don't walk (the
-        // viewport is circular since v0.30.11).
-        val nx = (x - r.centerX()) / (r.width() / 2f)
-        val ny = (y - r.centerY()) / (r.height() / 2f)
-        if (nx * nx + ny * ny > 1f) return true
+        // v0.31.27 (user): every tap inside the widget walks — off-dial
+        // corners (incl. the compass square outside the oval) project to the
+        // dial edge as a bearing (GameLoop.minimapTap clamps).
         val loop = worldLoop ?: return true
         val sx = (x - r.left) * rs.lostcity.client377.game.client.MiniMap.FRAME_W / r.width()
         val sy = (y - r.top) * rs.lostcity.client377.game.client.MiniMap.FRAME_H / r.height()
@@ -1488,11 +1486,18 @@ class GameEngine : ViewModel() {
             val oy = dst.top + contentTopInset + 16f
             val r = RectF(ox, oy, ox + mw, oy + mh)
             minimapRect = r
-            // v0.31.27: no oval clip — the mapback bezel alpha now carries the
-            // widget shape, and the compass square lives OUTSIDE the disc oval
-            // (clipping it was why the compass vanished).
+            // Circular viewport (user-approved look): the shell clips the
+            // widget to the dial oval — the disc floats over the world
+            // without the stone bezel/compass-square skirt.
+            val sc = canvas.save()
+            miniClipPath.reset()
+            miniClipPath.addOval(ox, oy, ox + mw, oy + mh, android.graphics.Path.Direction.CW)
+            canvas.clipPath(miniClipPath)
             canvas.drawBitmap(bm, null, r, blitPaint)
+            canvas.restoreToCount(sc)
         }
+
+        private val miniClipPath = android.graphics.Path()
 
         /** Placement rect cached per (world size, canvas size) — no per-frame allocs. */
         private var dstCacheKey = 0L
