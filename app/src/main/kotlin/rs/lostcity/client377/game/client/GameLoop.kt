@@ -1980,6 +1980,12 @@ class GameLoop(
     ) {
         val ents = entities ?: return
         if (ifaces?.targetMode == true) return
+        // TS: the compass square is not a walk target, and only the disc
+        // (centre (98,80.5), radius ~73) maps to a tile.
+        if (sx < MiniMap.COMPASS_MAX && sy < MiniMap.COMPASS_MAX) return
+        val ddx = sx - 98f
+        val ddz = sy - 80.5f
+        if (ddx * ddx + ddz * ddz > 73f * 73f) return
         val angle = camera.yaw and 0x7ff
         val sinA = rs.lostcity.client377.game.dash3d.Pix3D.sinTable[angle].toLong()
         val cosA = rs.lostcity.client377.game.dash3d.Pix3D.cosTable[angle].toLong()

@@ -298,7 +298,12 @@ class Pix32(
                 var srcY = leftY - sinZoom * dstOff
                 var j = -lineWidth[i]
                 while (j < 0) {
-                    Pix2D.pixels[dX++] = data[(srcX shr 16) + (srcY shr 16) * wi]
+                    // TS parity: out-of-bounds rotation samples read `undefined`
+                    // and store as 0 in the typed array — they MUST NOT abort
+                    // the blit (the rotated compass window samples past the
+                    // 51×51 sprite margins every frame).
+                    val sIdx = (srcX shr 16) + (srcY shr 16) * wi
+                    Pix2D.pixels[dX++] = if (sIdx in data.indices) data[sIdx] else 0
                     srcX += cosZoom
                     srcY -= sinZoom
                     j++

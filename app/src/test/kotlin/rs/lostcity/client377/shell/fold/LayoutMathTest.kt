@@ -85,6 +85,37 @@ class LayoutMathTest {
     }
 
     @Test
+    fun wideLayoutCoversLandscapeAndFoldOpen() {
+        // v0.31.27: landscape AND open-folding-phone aspect (≈0.8) both get
+        // the split-dock layout; a portrait phone (0.46) does not.
+        assertTrue(LayoutMath.isWideLayout(2364, 1000))
+        assertTrue(LayoutMath.isWideLayout(1792, 2208)) // Pixel Fold inner
+        assertTrue(!LayoutMath.isWideLayout(1080, 2364))
+        assertTrue(!LayoutMath.isWideLayout(0, 100))
+    }
+
+    @Test
+    fun chooseViewportFoldOpenGrowsHeightToAspect() {
+        // fold-open square-ish canvas: legacy width kept, frustum grows DOWN
+        // to the canvas aspect (world fills, no giant dock band)
+        val v = LayoutMath.chooseViewport(1792, 2208)
+        assertEquals(512, v[0])
+        assertTrue("taller than legacy", v[1] > 334)
+        assertTrue("capped at 2x legacy", v[1] <= 668)
+        assertEquals(0, v[1] % 64)
+        val r = LayoutMath.worldView(v[0], v[1], 1792, 2208, null)
+        assertEquals(1792f, r.width, 0.01f)
+        assertEquals(2208f, r.bottom, 0.01f) // full bleed
+    }
+
+    @Test
+    fun foldOpenViewportIsStableUnderHingeJitter() {
+        val a = LayoutMath.chooseViewport(1792, 2208)
+        val b = LayoutMath.chooseViewport(1788, 2200)
+        assertArrayEquals(a, b)
+    }
+
+    @Test
     fun chooseViewportIsStableUnderSmallSurfaceChanges() {
         // fold-hinge / split-screen resize must not thrash the vis table:
         // nearby sizes quantize to the same viewport

@@ -30,13 +30,24 @@ object LayoutMath {
     }
 
     /**
+     * Wide layout (v0.31.27, user spec for landscape/fold-open): any canvas
+     * at least ~square gets the split-dock shell (floating rails, a
+     * rail-anchored popup for the interface panel, chat overlaid top-left),
+     * and the world fills the whole surface. An open foldable's inner screen
+     * (~0.8 aspect) qualifies; a portrait phone (≤0.5) does not.
+     */
+    fun isWideLayout(canvasW: Int, canvasH: Int): Boolean =
+        canvasW > 0 && canvasH > 0 && canvasW.toFloat() >= canvasH * 0.75f
+
+    /**
      * Render viewport for a canvas (v0.28.12 dynamic viewport). The legacy
      * 512×334 ratio is only the **seed**: portrait canvases keep the width and
      * get a taller camera frustum (more world above the player, the leftover
-     * bottom becomes the UI dock); landscape canvases keep the height and get
-     * a wider frustum. Both stay distortion-free — the renderer's projection
-     * is fixed, only the frustum window grows. Widths are quantized so surface
-     * animations (split resize, fold hinge) do not thrash the visibility table.
+     * bottom becomes the UI dock); wide canvases (v0.31.27) match the canvas
+     * aspect around the legacy size — wide screens widen sideways, square-ish
+     * (fold-open) screens grow downward — so the full-bleed blit stays
+     * distortion-free. Widths are quantized so surface animations (split
+     * resize, fold hinge) do not thrash the visibility table.
      */
     fun chooseViewport(
         canvasW: Int,
@@ -48,25 +59,26 @@ object LayoutMath {
         if (canvasW <= 0 || canvasH <= 0 || legacyW <= 0 || legacyH <= 0) {
             return intArrayOf(legacyW, legacyH)
         }
-        return if (canvasW < canvasH) {
-            // portrait: keep the legacy width, give the frustum the screen's
-            // own aspect (so the dock is exactly the leftover band), clamped
-            // to 0.65x..1.5x the legacy height and quantized to [step].
-            val h = (legacyW.toFloat() * canvasH / canvasW).toInt()
-            intArrayOf(legacyW, roundToStep(h, step, (legacyH * 0.65f).toInt(), (legacyH * 1.5f).toInt()))
-        } else {
-            // landscape: keep the legacy height; only a *wider-than-legacy*
-            // canvas widens the frustum (up to 1.6x legacy) so a wide screen
-            // sees more world sideways instead of side bars.
-            val legacyA = legacyW.toFloat() / legacyH
+        if (isWideLayout(canvasW, canvasH)) {
+            // wide: frustum aspect == canvas aspect, never smaller than the
+            // legacy window on either axis, each axis capped at 2x legacy
             val canvasA = canvasW.toFloat() / canvasH
-            if (canvasA <= legacyA * 1.1f) {
-                intArrayOf(legacyW, legacyH)
-            } else {
-                val w = (legacyW * 1.6f).toInt()
+            return if (canvasA >= legacyW.toFloat() / legacyH) {
+                // wider than legacy: keep the legacy height, widen sideways
+                val w = (legacyH * canvasA).toInt()
                 intArrayOf(roundToStep(w, step, legacyW, 2 * legacyW), legacyH)
+            } else {
+                // square-ish (landscape-narrow / fold-open): keep the legacy
+                // width and grow the frustum down to the canvas aspect
+                val h = (legacyW / canvasA).toInt()
+                intArrayOf(legacyW, roundToStep(h, step, legacyH, 2 * legacyH))
             }
         }
+        // portrait: keep the legacy width, give the frustum the screen's
+        // own aspect (so the dock is exactly the leftover band), clamped
+        // to 0.65x..1.5x the legacy height and quantized to [step].
+        val h = (legacyW.toFloat() * canvasH / canvasW).toInt()
+        return intArrayOf(legacyW, roundToStep(h, step, (legacyH * 0.65f).toInt(), (legacyH * 1.5f).toInt()))
     }
 
     private fun roundToStep(v: Int, step: Int, lo: Int, hi: Int): Int {
@@ -101,6 +113,14 @@ object LayoutMath {
         }
         if (canvasW <= 0 || canvasH <= 0 || srcW <= 0 || srcH <= 0) {
             return FloatRect(0f, 0f, 0f, 0f)
+        }
+        if (isWideLayout(canvasW, canvasH)) {
+            // v0.31.27 wide layout: the world is full-bleed (no dock band);
+            // the shell floats rails/chat/minimap over it. chooseViewport
+            // matches the frustum to the canvas aspect, so the fill is
+            // distortion-free. (Hinge devices keep the crease-avoiding fit
+            // above — the classic dock path still drives them.)
+            return FloatRect(0f, 0f, canvasW.toFloat(), canvasH.toFloat())
         }
         return if (canvasW >= canvasH) {
             // fill only when the frame is actually landscape-shaped (one frame

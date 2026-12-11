@@ -287,6 +287,20 @@ class GameEngine : ViewModel() {
                         return true
                     }
                 }
+                // v0.31.27 wide layout (user spec): tapping the already-open
+                // rail hides the popup ("tap inventory again to hide the
+                // shared space"). Portrait keeps the always-open plate.
+                if (rs.lostcity.client377.shell.fold.LayoutMath.isWideLayout(surfaceW, surfaceH)) {
+                    if (widePopupSlot == slot) {
+                        widePopupSlot = -1
+                        st.activeIcon = -1
+                        st.overSideComId = -1
+                        st.bump()
+                        dockPanelRect = null
+                        return true
+                    }
+                    widePopupSlot = slot
+                }
                 selectTab(st, slot)
                 return true
             }
@@ -599,6 +613,13 @@ class GameEngine : ViewModel() {
 
     /** Surface rect of the floated minimap (tap-to-walk hit test). */
     @Volatile var minimapRect: RectF? = null
+
+    /**
+     * v0.31.27 wide layout: which rail slot currently owns the popup.
+     * -1 = closed (the engine's default activeIcon does NOT auto-open
+     * the popup; rails are the only opener, tap-again closes).
+     */
+    @Volatile var widePopupSlot = -1
         private set
 
     /** Status-bar / gesture-bar insets (surface px) for canvas-drawn HUD. */
@@ -1413,9 +1434,11 @@ class GameEngine : ViewModel() {
                 drawChatOverlay(canvas, band, suppressLines = dlgOpen)
                 drawChatModalOverBand(canvas, band)
             } else {
-                // landscape: no dock band, chat overlays the world's foot
+                // v0.31.27 wide layout (landscape / fold-open): no dock band;
+                // rails float on the edges, the interface opens as a popup
+                // next to the tapped rail, chat sits top-left (user spec).
                 worldLoop?.dockOwnsChatModal = false
-                drawChatOverlay(canvas, dst)
+                drawWideChrome(canvas, dst)
             }
             drawWorldMenu(canvas)
             drawDockMenu(canvas)
@@ -1428,9 +1451,9 @@ class GameEngine : ViewModel() {
         private var miniBitmap: Bitmap? = null
 
         /**
-         * The TS minimap floated at the world's top-left (the phone has no
-         * side screen): rotating map + compass + dots, ~a quarter of the
-         * screen wide, tap walks (TS minimap click).
+         * The TS minimap floated at the world's TOP-RIGHT (user ask v0.31.27,
+         * all configs; the phone has no side screen): rotating map + compass
+         * + dots, ~a quarter of the screen wide, tap walks (TS minimap click).
          */
         private fun drawMiniMap(
             canvas: Canvas,
@@ -1452,26 +1475,24 @@ class GameEngine : ViewModel() {
                 rs.lostcity.client377.game.client.MiniMap.FRAME_W,
                 rs.lostcity.client377.game.client.MiniMap.FRAME_H,
             )
-            val mw = canvas.width * 0.245f
+            val isWide = rs.lostcity.client377.shell.fold.LayoutMath.isWideLayout(canvas.width, canvas.height)
+            // v0.31.27 (user): 50% of the previous diameter (0.245/0.18)
+            val mw = canvas.width * (if (isWide) MINIMAP_WIDE else 0.1225f)
             val mh = mw * rs.lostcity.client377.game.client.MiniMap.FRAME_H /
                 rs.lostcity.client377.game.client.MiniMap.FRAME_W
-            // Dodge the display corner: the round screen corner and the status
-            // row would clip the ring, so inset past both (user request).
-            val ox = dst.left + 34f
+            // v0.31.27 (user): TOP-RIGHT in every config. Dodge the display
+            // corner; on the wide layout also dodge the floating right rail
+            // so the map never steals a rail tap.
+            val railDodge = if (isWide) minOf(canvas.width * 0.075f, 96f) + 16f else 34f
+            val ox = dst.right - mw - railDodge
             val oy = dst.top + contentTopInset + 16f
             val r = RectF(ox, oy, ox + mw, oy + mh)
             minimapRect = r
-            // Circular viewport (TS clips the map to the dial; the port left
-            // square corners showing through as map noise).
-            val sc = canvas.save()
-            miniClipPath.reset()
-            miniClipPath.addOval(ox, oy, ox + mw, oy + mh, android.graphics.Path.Direction.CW)
-            canvas.clipPath(miniClipPath)
+            // v0.31.27: no oval clip — the mapback bezel alpha now carries the
+            // widget shape, and the compass square lives OUTSIDE the disc oval
+            // (clipping it was why the compass vanished).
             canvas.drawBitmap(bm, null, r, blitPaint)
-            canvas.restoreToCount(sc)
         }
-
-        private val miniClipPath = android.graphics.Path()
 
         /** Placement rect cached per (world size, canvas size) — no per-frame allocs. */
         private var dstCacheKey = 0L
@@ -1633,6 +1654,200 @@ class GameEngine : ViewModel() {
                     lastPanelLogRev = st.revision
                     GameLog.i("LC377", "dock panel rev=" + st.revision + " NULL bitmap")
                 }
+            }
+        }
+
+        /**
+         * v0.31.27 SPLIT DOCK for the wide layout (landscape / fold-open,
+         * user spec): the world is full-bleed; rails float on the edges; the
+         * interface panel opens as a POPUP anchored next to the rail slot
+         * most recently tapped ("the menu pop up next to whatever rail was
+         * most recently tapped"), and tapping the open rail again hides it
+         * (handled in dockTap). Chat rides the top-left corner.
+         */
+        private fun drawWideChrome(canvas: Canvas, dst: RectF) {
+            val w = canvas.width.toFloat()
+            val h = canvas.height.toFloat()
+
+            // ---- chat: top-left corner band (right of the rail, under the
+            // status line; sized to its lines, not half the screen) ---------
+            val railW0 = minOf(w * 0.075f, 96f)
+            val chatBand = RectF(
+                railW0 + 20f, contentTopInset + 44f,
+                (railW0 + 20f + (w * 0.40f)).coerceAtMost(w - railW0 - 40f),
+                contentTopInset + 44f + 208f,
+            )
+            drawChatOverlay(canvas, chatBand, asBand = true)
+
+            val loop: rs.lostcity.client377.game.client.GameLoop? = worldLoop
+            val st = loop?.ifaces
+            if (loop == null || st == null) {
+                dockTabRects = arrayOfNulls(15)
+                dockPanelRect = null
+                dockQuickRects = emptyList()
+                return
+            }
+
+            // ---- rails: 7 left (slots 0..6), 7 right (8..13 + chat) -------
+            val icons = dock.tabIcons(loop, st)
+            val railW = railW0
+            val rects = arrayOfNulls<RectF>(15)
+            val top0 = contentTopInset + 16f
+            val slotH = (h - top0 - 16f) / 7f
+            for (slot in 0 until 15) {
+                if (slot == 7) continue
+                val leftSide = slot < 7
+                val row = when {
+                    leftSide -> slot
+                    slot < 14 -> slot - 8
+                    else -> 6
+                }
+                val r = RectF(
+                    if (leftSide) 4f else w - railW - 4f,
+                    top0 + row * slotH,
+                    if (leftSide) 4f + railW else w - 4f,
+                    top0 + (row + 1) * slotH - 3f,
+                )
+                rects[slot] = r
+                canvas.drawRect(r, platePaint)
+                // wide layout: the highlight tracks the open popup (tap-again
+                // closes → no highlight), not the engine's always-set activeIcon
+                if (slot == widePopupSlot) {
+                    canvas.drawRect(r, railSelPaint)
+                    canvas.drawRect(r, railSelEdgePaint)
+                } else {
+                    canvas.drawRect(r, railEdgePaint)
+                }
+                if (slot == CHAT_TAB) {
+                    drawChatGlyph(canvas, r)
+                } else {
+                    icons.getOrNull(slot)?.let { bm ->
+                        val pad = r.width() * 0.12f
+                        fitBox.set(r.left + pad, r.top + pad, r.right - pad, r.bottom - pad)
+                        drawFitted(canvas, bm, fitBox)
+                    }
+                }
+            }
+            dockTabRects = rects
+
+            drawWidePanelPopup(canvas, loop, st, railW, w, h)
+        }
+
+        /** The rail-anchored popup: quick strip + panel, or nothing closed. */
+        private fun drawWidePanelPopup(
+            canvas: Canvas,
+            loop: rs.lostcity.client377.game.client.GameLoop,
+            st: rs.lostcity.client377.game.client.InterfaceState,
+            railW: Float,
+            w: Float,
+            h: Float,
+        ) {
+            // engine-driven side modals (trade etc.) ride the panel bitmap,
+            // so they force the popup open (chat modals render on the world
+            // frame in wide mode and need nothing here)
+            if (widePopupSlot == -1 && st.sideModalId != -1 &&
+                st.activeIcon in 0 until dockTabRects.size && st.activeIcon != 7
+            ) {
+                widePopupSlot = st.activeIcon
+            }
+            val slot = widePopupSlot
+            val slotR = if (slot in 0 until dockTabRects.size) dockTabRects[slot] else null
+            if (slot < 0 || slotR == null || slot == CHAT_TAB || slot == LOGOUT_TAB) {
+                dockPanelRect = null
+                dockQuickRects = emptyList()
+                return
+            }
+            val leftRail = slot < 7
+            val panel = dock.panel(loop, st.revision)
+
+            // quick strip (same rules as the portrait dock: hidden while the
+            // panel itself shows the inventory)
+            val inv = if (loop.panelShowsInv()) null else loop.panelInvCom()
+
+            // Size the plate: never cross the far rail, and stay BELOW the
+            // top-left chat band (user: chat stays visible) — the panel scale
+            // shrinks to fit rather than covering the chat. On short screens
+            // the band may take at most 40% before the plate wins space.
+            val quickH = minOf(84f, h * 0.11f)
+            val reserveQuick = if (inv != null) quickH + 8f else 6f
+            val innerW = (w - 2f * (railW + 20f)).coerceAtLeast(240f)
+            val minTop = (contentTopInset + 44f + 208f + 10f).coerceAtMost(h * 0.40f)
+            // A RIGHT-rail popup also starts below the floating minimap (it
+            // draws last and its tap wins, so nothing may hide under it).
+            val mapBottom =
+                if (!leftRail) {
+                    (
+                        contentTopInset + 16f +
+                            w * MINIMAP_WIDE * rs.lostcity.client377.game.client.MiniMap.FRAME_H /
+                            rs.lostcity.client377.game.client.MiniMap.FRAME_W + 12f
+                        ).coerceAtMost(h * 0.55f)
+                } else {
+                    0f
+                }
+            val effTop = maxOf(minTop, mapBottom)
+            val maxBoxH = (h - 12f - effTop).coerceAtLeast(h * 0.40f)
+            var scale = 1f
+            var pw = 0f
+            var ph = 0f
+            if (panel != null) {
+                scale = minOf(
+                    innerW / panel.width,
+                    (maxBoxH - reserveQuick) / panel.height,
+                ).coerceIn(1f, 4.5f)
+                pw = panel.width * scale
+                ph = panel.height * scale
+            }
+            val boxW = (if (panel != null) maxOf(pw, minOf(innerW, 560f)) else minOf(innerW, 560f))
+                .coerceAtMost(innerW)
+            val boxH = (if (panel != null) ph + reserveQuick else quickH + 4f)
+                .coerceAtMost(maxBoxH)
+
+            // anchor on the rail side, vertically centred on the tapped slot
+            val x = if (leftRail) railW + 16f else w - railW - 16f - boxW
+            val y = (slotR.centerY() - boxH / 2f).coerceIn(effTop, (h - boxH - 12f).coerceAtLeast(effTop))
+            val box = RectF(x, y, x + boxW, y + boxH)
+            canvas.drawRect(box, platePaint)
+            canvas.drawRect(box, plateEdgePaint)
+
+            val quickRects = ArrayList<Pair<Int, RectF>>()
+            var innerTop = box.top + 4f
+            if (inv != null) {
+                val linkType = inv.linkObjType ?: intArrayOf()
+                val linkNum = inv.linkObjNumber ?: IntArray(linkType.size)
+                val cell = minOf(quickH, boxW / 6f)
+                val maxSlots = (boxW / cell).toInt().coerceAtMost(linkType.size)
+                var qx = box.left + 4f
+                for (i in 0 until maxSlots) {
+                    qrTab.set(qx, box.top + 4f, qx + cell - 3f, box.top + 4f + cell)
+                    quickRects += i to RectF(qrTab)
+                    val obj = linkType.getOrElse(i) { 0 }
+                    if (obj > 0) {
+                        val bm = dock.itemIcon(loop, obj - 1, linkNum.getOrElse(i) { 0 })
+                        if (bm != null) {
+                            val pad = cell * 0.12f
+                            fitBox.set(qrTab.left + pad, qrTab.top + pad, qrTab.right - pad, qrTab.bottom - pad)
+                            drawFitted(canvas, bm, fitBox)
+                        }
+                    }
+                    qx += cell
+                }
+                innerTop = box.top + 4f + cell + 4f
+            }
+            dockQuickRects = quickRects
+
+            if (panel != null) {
+                val topP = (box.bottom - 4f - ph).coerceAtLeast(innerTop)
+                val leftP = box.left + (boxW - pw) / 2f
+                val pr = RectF(leftP, topP, leftP + pw, topP + ph)
+                srcTab.set(0, 0, panel.width, panel.height)
+                dstTab.set(pr.left, pr.top, pr.right, pr.bottom)
+                canvas.drawBitmap(panel, srcTab, dstTab, smoothBlit)
+                dockPanelRect = pr
+                dockPanelScale = scale
+                dockPanelOffX = dock.panelOffX
+                dockPanelOffY = dock.panelOffY
+            } else {
+                dockPanelRect = null
             }
         }
 
@@ -1823,13 +2038,14 @@ class GameEngine : ViewModel() {
             return loop.chatModalTap(lx, ly)
         }
 
-        private fun drawChatOverlay(canvas: Canvas, dst: RectF, suppressLines: Boolean = false) {
+        private fun drawChatOverlay(canvas: Canvas, dst: RectF, suppressLines: Boolean = false, asBand: Boolean = false) {
             val lines = worldLoop?.chatLines(5) ?: return
             if (lines.isEmpty()) return
             val wide = dst.width() > 800f // dock mode
+            val band = wide || asBand
             val pad = 8f
-            val lh = if (wide) 36f else 17f
-            if (wide) {
+            val lh = if (wide) 36f else if (asBand) 24f else 17f
+            if (band) {
                 // v0.31.23 (user: "dialogue/chat all the way across"): the chat
                 // band spans the full dock width; only a small page margin.
                 val band = RectF(dst.left + pad, dst.top + 2f, dst.right - pad, dst.bottom - 2f)
@@ -1903,6 +2119,9 @@ class GameEngine : ViewModel() {
         /** Rail tabs repurposed for the touch shell. */
         const val CHAT_TAB = 14 // shell-only slot under music: opens the chat composer
         const val LOGOUT_TAB = 10 // was logout panel — disconnects to the title
+
+        /** Minimap width as a fraction of the canvas (slimmer on wide screens). */
+        const val MINIMAP_WIDE = 0.09f
 
         /** RS colour tags (`@red@`) stripped for canvas text. */
         private val TAG_COLOUR = Regex("@[a-z0-9]{3}@")
