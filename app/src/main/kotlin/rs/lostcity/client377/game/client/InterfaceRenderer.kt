@@ -256,6 +256,10 @@ object InterfaceRenderer {
                 Pix3D.originY = childY + child.height / 2
 
                 val eyeY = (Pix3D.sinTable[child.modelXAn and 0x7ff] * child.modelZoom) shr 16
+                // TS: the renderer's distance is the FULL cos-derived eye
+                // distance — passing modelZoom/2 inflated every MODEL
+                // component (289 chat heads ~10x, bank item models 2x).
+                val eyeZ = (Pix3D.cosTable[child.modelXAn and 0x7ff] * child.modelZoom) shr 16
                 val active = state.getIfActive(child)
                 val seqId = if (active) child.modelAnim2 else child.modelAnim
                 var frame = -1
@@ -277,7 +281,7 @@ object InterfaceRenderer {
                 }
                 val model = getTempModel(state, child, frame, ifFrame, active)
                 if (model != null) {
-                    model.objRender(0, child.modelYAn, 0, child.modelXAn, 0, eyeY, child.modelZoom shr 1)
+                    model.objRender(0, child.modelYAn, 0, child.modelXAn, 0, eyeY, eyeZ)
                 }
                 Pix3D.originX = tmpX
                 Pix3D.originY = tmpY

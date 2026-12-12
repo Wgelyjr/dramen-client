@@ -370,12 +370,40 @@ class GameLoop(
     fun interfaceTap(x: Int, y: Int): List<String>? {
         val st = ifaces ?: return null
         mainModalRoot()?.let { root ->
+            if (st.legacy) {
+                // 289 modals are authored for the fixed 765x506 screen; the
+                // world draws them scale-fit (legacyModalRect), so hit-test
+                // through the same transform.
+                val r = legacyModalRect(root)
+                if (r[2] != root.width) {
+                    val mx = (x - r[0]).toLong() * root.width / r[2]
+                    val my = (y - r[1]).toLong() * root.height / r[3]
+                    if (mx !in 0 until root.width || my !in 0 until root.height) return emptyList() // modal swallows taps
+                    val labels = tapComponent(st, root, mx.toInt(), my.toInt(), 0, 0)
+                    return labels ?: emptyList()
+                }
+            }
             val ox = (viewWidth - root.width) / 2
             val oy = (viewHeight - root.height) / 2
             val labels = tapComponent(st, root, x, y, ox, oy)
             return labels ?: emptyList() // modal open: even dead space is consumed
         }
         rs.lostcity.client377.game.config.IfType.list.getOrNull(st.mainOverlayId)?.let { root ->
+            if (st.legacy) {
+                // 289 overlays (tutorial) are 765x506-screen authored: the
+                // world scale-fits them (drawLegacyScaledModal), so taps map
+                // through the same rect — centered placement pushes the
+                // "continue" row below the fold and strands the tutorial.
+                val r = legacyModalRect(root)
+                if (r[2] != root.width) {
+                    val mx = (x - r[0]).toLong() * root.width / r[2]
+                    val my = (y - r[1]).toLong() * root.height / r[3]
+                    if (mx in 0 until root.width && my in 0 until root.height) {
+                        tapComponent(st, root, mx.toInt(), my.toInt(), 0, 0)?.let { return it }
+                    }
+                    return emptyList()
+                }
+            }
             val ox = (viewWidth - root.width) / 2
             val oy = (viewHeight - root.height) / 2
             tapComponent(st, root, x, y, ox, oy)?.let { return it }
@@ -389,11 +417,95 @@ class GameLoop(
         val stRoot = (if (dockOwnsChatModal) null else chatRoot())
             ?: rs.lostcity.client377.game.config.IfType.list.getOrNull(st.tutComId)
         stRoot?.let { root ->
-            val ox = (viewWidth - root.width) / 2
-            val oy = (chatY - root.height).coerceAtLeast(0)
+            val ox: Int
+            val oy: Int
+            if (st.legacy && st.chatModalId != -1) {
+                val r = legacyChatRect(root)
+                ox = r[0]
+                oy = r[1]
+            } else {
+                ox = (viewWidth - root.width) / 2
+                oy = (chatY - root.height).coerceAtLeast(0)
+            }
             tapComponent(st, root, x, y, ox, oy)?.let { return it }
         }
         return null
+    }
+
+    /**
+     * Where the 289 chat-dialog root rides: the 2004 client draws it inside
+     * the chat box (components carry chat-area-relative coordinates, head at
+     * x=34, option rows at x=111). Measure the children, center that block
+     * horizontally and bottom-anchor it at the foot of the world — thumb
+     * territory on a phone, never clipped off-screen.
+     */
+    private fun legacyChatRect(root: rs.lostcity.client377.game.config.IfType): IntArray {
+        var minX = Int.MAX_VALUE
+        var maxX = 0
+        var maxY = 0
+        val kids = root.children
+        if (kids != null) {
+            for (i in kids.indices) {
+                val c = rs.lostcity.client377.game.config.IfType.list.getOrNull(kids[i]) ?: continue
+                val cx = (root.childX?.getOrNull(i) ?: 0) + c.x
+                val cy = (root.childY?.getOrNull(i) ?: 0) + c.y
+                if (cx < minX) minX = cx
+                if (cx + c.width > maxX) maxX = cx + c.width
+                if (cy + c.height > maxY) maxY = cy + c.height
+            }
+        }
+        if (minX > maxX) { minX = 0; maxX = root.width; maxY = root.height }
+        val ox = (viewWidth - (minX + maxX)) / 2
+        val oy = (viewHeight - maxY - 4).coerceAtLeast(0)
+        return intArrayOf(ox, oy)
+    }
+
+    /**
+     * Screen rect of a 289 main-modal/overlay root: the 2004 screen is a
+     * fixed 765x506 canvas, so a root larger than the phone's world viewport
+     * (bank = full screen) is scaled DOWN to fit (centered, letterboxed)
+     * exactly like the 2004 screen was scaled on desktop. Returns
+     * [dx, dy, dw, dh]; scale 1 keeps the old centered placement.
+     */
+    private fun legacyModalRect(root: rs.lostcity.client377.game.config.IfType): IntArray {
+        if (root.width <= 0 || root.height <= 0 || (root.width <= viewWidth && root.height <= viewHeight)) {
+            return intArrayOf((viewWidth - root.width) / 2, (viewHeight - root.height) / 2, root.width.coerceAtLeast(1), root.height.coerceAtLeast(1))
+        }
+        val s = minOf(viewWidth.toFloat() / root.width, viewHeight.toFloat() / root.height)
+        val dw = (root.width * s).toInt().coerceAtLeast(1)
+        val dh = (root.height * s).toInt().coerceAtLeast(1)
+        return intArrayOf((viewWidth - dw) / 2, (viewHeight - dh) / 2, dw, dh)
+    }
+
+    /**
+     * Render [root] at native size into a scratch buffer and nearest-neighbor
+     * scale-blend it into [out] at [rect] (289 full-screen modals only; the
+     * interface renderer has no per-call scale, so scale through a blit).
+     */
+    private var legacyScratch: IntArray? = null
+
+    private fun drawLegacyScaledModal(out: IntArray, st: InterfaceState, root: rs.lostcity.client377.game.config.IfType, rect: IntArray, cycle: Int) {
+        val w = root.width
+        val h = root.height
+        val buf = legacyScratch?.takeIf { it.size == w * h } ?: IntArray(w * h).also { legacyScratch = it }
+        java.util.Arrays.fill(buf, 0)
+        rs.lostcity.client377.game.graphics.Pix2D.setPixels(buf, w, h)
+        InterfaceRenderer.drawInterface(st, root, 0, 0, 0, cycle)
+        val dw = rect[2]
+        val dh = rect[3]
+        val stepX = (w shl 16) / dw
+        val stepY = (h shl 16) / dh
+        for (dy in 0 until dh) {
+            val sy = (dy * stepY) ushr 16
+            val srow = sy * w
+            var drow = (rect[1] + dy) * viewWidth + rect[0]
+            for (dx in 0 until dw) {
+                val c = buf[srow + ((dx * stepX) ushr 16)]
+                if (c != 0) out[drow] = c
+                drow++
+            }
+        }
+        rs.lostcity.client377.game.graphics.Pix2D.setPixels(out, viewWidth, viewHeight)
     }
 
     /** Press [root]'s component at viewport (x, y) anchored at (ox, oy). */
@@ -946,6 +1058,52 @@ class GameLoop(
         }
     }
 
+    /**
+     * TS `followCamera` + `camFollow`: orbit eye follows the player with a
+     * 1/16 lerp (snaps past 500 units); the eye sits `pitch * 3 + 600` away,
+     * pushed back/down by the inverse pitch+yaw rotation. Shared by
+     * [renderScene] and the pick pass — menuAt/tapToWalk must never mix the
+     * last frame's eye with the live yaw (mid-rotation that projected taps
+     * onto the wrong tile/entity, the "tap the NPC, get a walk" symptom).
+     * Call under the entities lock.
+     */
+    private fun syncCameraEye(ents: EntityUpdates, stepOrbit: Boolean) {
+        if (stepOrbit) {
+            // TS `followCamera` (mainredraw): orbit eye follows the player
+            // with a 1/16 lerp and snaps when more than 500 units away.
+            orbitX = followStep(orbitX, ents.localPlayer.x)
+            orbitZ = followStep(orbitZ, ents.localPlayer.z)
+        }
+        val pitch = camera.pitch
+        val yaw = camera.yaw
+        val distance = pitch * 3 + 600
+        val invPitch = (2048 - pitch) and 0x7ff
+        val invYaw = (2048 - yaw) and 0x7ff
+        var x = 0
+        var y = 0
+        var z = distance
+        if (invPitch != 0) {
+            val sin = rs.lostcity.client377.game.dash3d.Pix3D.sinTable[invPitch]
+            val cos = rs.lostcity.client377.game.dash3d.Pix3D.cosTable[invPitch]
+            val tmp = (y * cos - distance * sin) shr 16
+            z = (y * sin + distance * cos) shr 16
+            y = tmp
+        }
+        if (invYaw != 0) {
+            val sin = rs.lostcity.client377.game.dash3d.Pix3D.sinTable[invYaw]
+            val cos = rs.lostcity.client377.game.dash3d.Pix3D.cosTable[invYaw]
+            val tmp = (z * sin + x * cos) shr 16
+            z = (z * cos - x * sin) shr 16
+            x = tmp
+        }
+        val targetY =
+            ents.getAvH(ents.localPlayer.x, ents.localPlayer.z, ents.minusedlevel) - EYE_HEIGHT
+        lastCamX = orbitX - x
+        lastCamY = targetY - y
+        lastCamZ = orbitZ - z
+        lastCamLevel = ents.minusedlevel
+    }
+
     /** Render one frame at the current camera (TS `mainredraw`). */
     fun renderScene(): IntArray? {
         renderBeats.incrementAndGet()
@@ -955,46 +1113,14 @@ class GameLoop(
         renderPhase = "render:wait-lock"
         synchronized(ents) {
             renderPhase = "render:scene"
-            // TS `followCamera` (mainredraw): orbit eye follows the player
-            // with a 1/16 lerp and snaps when more than 500 units away
-            orbitX = followStep(orbitX, ents.localPlayer.x)
-            orbitZ = followStep(orbitZ, ents.localPlayer.z)
-
-            // TS `camFollow`: the eye sits `pitch * 3 + 600` units away from
-            // the target, pushed back/down by the inverse pitch+yaw rotation
-            // — without this offset the eye is *inside* the player and the
-            // near ground fills the whole viewport (giant brown plane).
-            val pitch = camera.pitch
+            syncCameraEye(ents, stepOrbit = true)
+            lastYaw = camera.yaw
+            lastPitch = camera.pitch
+            val camX = lastCamX
+            val camY = lastCamY
+            val camZ = lastCamZ
             val yaw = camera.yaw
-            val distance = pitch * 3 + 600
-            val invPitch = (2048 - pitch) and 0x7ff
-            val invYaw = (2048 - yaw) and 0x7ff
-            var x = 0
-            var y = 0
-            var z = distance
-            if (invPitch != 0) {
-                val sin = rs.lostcity.client377.game.dash3d.Pix3D.sinTable[invPitch]
-                val cos = rs.lostcity.client377.game.dash3d.Pix3D.cosTable[invPitch]
-                val tmp = (y * cos - distance * sin) shr 16
-                z = (y * sin + distance * cos) shr 16
-                y = tmp
-            }
-            if (invYaw != 0) {
-                val sin = rs.lostcity.client377.game.dash3d.Pix3D.sinTable[invYaw]
-                val cos = rs.lostcity.client377.game.dash3d.Pix3D.cosTable[invYaw]
-                val tmp = (z * sin + x * cos) shr 16
-                z = (z * cos - x * sin) shr 16
-                x = tmp
-            }
-            val targetY =
-                ents.getAvH(ents.localPlayer.x, ents.localPlayer.z, ents.minusedlevel) - EYE_HEIGHT
-            val camX = orbitX - x
-            val camY = targetY - y
-            val camZ = orbitZ - z
-            lastCamX = camX
-            lastCamY = camY
-            lastCamZ = camZ
-            lastCamLevel = ents.minusedlevel
+            val pitch = camera.pitch
             // TS draws into an RGBX canvas (alpha ignored); ARGB bitmaps
             // need the opaque alpha set or the whole frame blits invisible
             // (the shell's home preview does the same at AppRoot).
@@ -1041,10 +1167,30 @@ class GameLoop(
         // TS order: overlay under modal under chat-modal (Client 11648+).
         if (st.mainOverlayId != -1) {
             rs.lostcity.client377.game.config.IfType.list.getOrNull(st.mainOverlayId)?.let {
+                if (st.legacy) {
+                    // 289 overlays carry the fixed 2004 screen's geometry:
+                    // scale-fit them like the main modal, never clipped.
+                    val r = legacyModalRect(it)
+                    if (r[2] != it.width || r[3] != it.height) {
+                        drawLegacyScaledModal(out, st, it, r, cycle)
+                        return@let
+                    }
+                    InterfaceRenderer.drawInterface(st, it, r[0], r[1], 0, cycle)
+                    return@let
+                }
                 InterfaceRenderer.drawInterface(st, it, (viewWidth - it.width) / 2, (viewHeight - it.height) / 2, 0, cycle)
             }
         }
         mainModalRoot()?.let {
+            if (st.legacy) {
+                val r = legacyModalRect(it)
+                if (r[2] != it.width || r[3] != it.height) {
+                    drawLegacyScaledModal(out, st, it, r, cycle)
+                    return@let
+                }
+                InterfaceRenderer.drawInterface(st, it, r[0], r[1], 0, cycle)
+                return@let
+            }
             InterfaceRenderer.drawInterface(st, it, (viewWidth - it.width) / 2, (viewHeight - it.height) / 2, 0, cycle)
         }
         // Chat-console modals ride the chat strip at the world's foot — or the
@@ -1052,7 +1198,43 @@ class GameLoop(
         val chatY = viewHeight - Panel.CHAT_H
         val chatModal = if (dockOwnsChatModal) null else chatRoot()
         if (chatModal != null) {
-            InterfaceRenderer.drawInterface(st, chatModal, (viewWidth - chatModal.width) / 2, (chatY - chatModal.height).coerceAtLeast(0), 0, cycle)
+            if (st.legacy) {
+                // 2004 dialog: anchored to its chat-box coordinates (measured
+                // child block, centered + bottom-anchored), never off-screen.
+                val r = legacyChatRect(chatModal)
+                // The fork composites the modal over the chatback panel —
+                // without it the option text floats on the world map.
+                var minX = Int.MAX_VALUE
+                var maxX = 0
+                var maxY = 0
+                val ks = chatModal.children
+                if (ks != null) {
+                    for (i in ks.indices) {
+                        val c = rs.lostcity.client377.game.config.IfType.list.getOrNull(ks[i]) ?: continue
+                        val cx = (chatModal.childX?.getOrNull(i) ?: 0) + c.x
+                        val cy = (chatModal.childY?.getOrNull(i) ?: 0) + c.y
+                        if (cx < minX) minX = cx
+                        if (cx + c.width > maxX) maxX = cx + c.width
+                        if (cy + c.height > maxY) maxY = cy + c.height
+                    }
+                }
+                if (minX <= maxX) {
+                    val pad = 10
+                    rs.lostcity.client377.game.graphics.Pix2D.fillRect(
+                        r[0] + minX - pad, r[1] - pad / 2,
+                        (maxX - minX) + pad * 2, maxY + pad,
+                        0x25266B,
+                    )
+                    rs.lostcity.client377.game.graphics.Pix2D.drawRect(
+                        r[0] + minX - pad, r[1] - pad / 2,
+                        (maxX - minX) + pad * 2, maxY + pad,
+                        0x0A0A2A,
+                    )
+                }
+                InterfaceRenderer.drawInterface(st, chatModal, r[0], r[1], 0, cycle)
+            } else {
+                InterfaceRenderer.drawInterface(st, chatModal, (viewWidth - chatModal.width) / 2, (chatY - chatModal.height).coerceAtLeast(0), 0, cycle)
+            }
         }
         // (the tutorial overlay, st.tutComId, rides the dock content box —
         // GameEngine.drawUiDock via DockRenderer.panel)
@@ -1259,6 +1441,11 @@ class GameLoop(
 
     // last camera used by [cycleAndRender] — the pick pass must match it
     private var lastCamX = 0
+
+    /** Rotation of the last RENDERED frame (tap picking projects against
+     * these, not the live camera — see [menuAt]). */
+    private var lastYaw = 0
+    private var lastPitch = 0
     private var lastCamY = 0
     private var lastCamZ = 0
     private var lastCamLevel = 0
@@ -1335,7 +1522,7 @@ class GameLoop(
             World.updateMousePicking(viewX, viewY)
             renderer.render(
                 w, lastCamX, lastCamY, lastCamZ, lastCamLevel,
-                camera.yaw, camera.pitch, pre = { ents.drawEntities() },
+                lastYaw, lastPitch, pre = { ents.drawEntities() },
             )
             val gx = World.groundX
             val gz = World.groundZ
@@ -1420,7 +1607,12 @@ class GameLoop(
         val ents = entities ?: return emptyList()
         if (session == null || groundh == null) return emptyList()
         synchronized(ents) {
-            // pick pass: ground + model picking armed for this frame
+            // pick pass: ground + model picking armed for this frame. The eye
+            // AND rotation come from the last RENDERED frame (lastCam*/lastYaw
+            // + lastPitch), never the live camera: taps land on the picture
+            // the user is looking at, and mid-turn the live camera is ahead
+            // of it (picks projected onto the wrong tile/entity — "tap the
+            // NPC, get a walk").
             World.updateMousePicking(viewX, viewY)
             rs.lostcity.client377.game.dash3d.Model.mouseCheck = true
             rs.lostcity.client377.game.dash3d.Model.pickedCount = 0
@@ -1428,7 +1620,7 @@ class GameLoop(
             rs.lostcity.client377.game.dash3d.Model.mouseY = viewY - 4
             renderer.render(
                 w, lastCamX, lastCamY, lastCamZ, lastCamLevel,
-                camera.yaw, camera.pitch, pre = { ents.drawEntities() },
+                lastYaw, lastPitch, pre = { ents.drawEntities() },
             )
             rs.lostcity.client377.game.dash3d.Model.mouseCheck = false
 
