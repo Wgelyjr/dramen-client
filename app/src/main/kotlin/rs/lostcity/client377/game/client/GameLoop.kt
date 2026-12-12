@@ -1836,13 +1836,12 @@ class GameLoop(
             }
 
             // Touch fallback: model picking is pixel-precise, which is cruel
-            // to fat fingers on small distant sprites. If nothing pickable was
+            // to fat fingers on small distant sprites. If NOTHING pickable was
             // hit, offer the nearest npc whose projected sprite is close.
-            val npcPicked = entries.any {
-                it.action == WorldAction.OP_NPC1 || it.action == WorldAction.OP_NPC_EXAMINE ||
-                    it.action == WorldAction.OP_PLAYER1
-            }
-            if (!npcPicked) {
+            // Only on an otherwise-empty pick: when the finger accurately
+            // landed on another model (a tree), the TS menu (and its default)
+            // belongs to that model, and the fallback must not steal it.
+            if (entries.size <= 1) {
                 var best: rs.lostcity.client377.game.dash3d.ClientNpc? = null
                 var bestId = -1
                 var bestDx = 0
@@ -1901,7 +1900,23 @@ class GameLoop(
                     }
                 }
             }
-            return entries
+            // TS menu fix-up (Client.ts bubble loop after `addWorldOptions`):
+            // rows whose MiniMenuAction code exceeds 1000 — every Examine row
+            // (LOC6=1381, NPC6=1714, OBJ6=1152) and OP_LOC5 (1071) — bubble to
+            // the FRONT of the list (stable, never swapping with each other).
+            // The engine left-click then runs the LAST row
+            // (`doAction(menuNumEntries - 1)`): the PRIMARY op of the LAST
+            // PICKED entity, i.e. the FRONTMOST one under the finger. Without
+            // this order, a tap on an NPC standing in front of a tree ran the
+            // tree's op (far entity first) — the "client actions
+            // inconsistent" report.
+            val (prio, rest) = entries.partition {
+                it.action == WorldAction.OP_NPC_EXAMINE ||
+                    it.action == WorldAction.OP_LOC_EXAMINE ||
+                    it.action == WorldAction.OP_OBJ_EXAMINE ||
+                    it.action == WorldAction.OP_LOC5
+            }
+            return prio + rest
         }
     }
 

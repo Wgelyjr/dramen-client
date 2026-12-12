@@ -499,25 +499,34 @@ class GameEngine : ViewModel() {
             if (left + w > dst.right) left = dst.right - w
             worldMenuRect = RectF(left, top, left + w, top + items.size * menuRowH + 4f)
             worldMenuHot = -1
-            worldMenu = items
+            // TS draws menu row `menuNumEntries - 1` at the TOP of the popup
+            // (row 0 at the bottom); render the same way so the top row is the
+            // left-click default the single tap would have run.
+            worldMenu = items.asReversed()
         }
     }
 
     /**
-     * Default action for a single world tap: the entity's LEFT-CLICK DEFAULT,
-     * i.e. the FIRST actionable entry of the menu list. `menuAt` lists rows in
-     * DISPLAY order, and in the 2004 data the top row is the left-click
-     * default (tapping a Man pick-pockets him — the thieving-training
-     * behaviour, engine `[opnpc3,man]`; v0.31.19's "lowest op index" rule sent
-     * an op1 the engine has no trigger for and silently killed the tap —
-     * reverted v0.31.21, user: "the man was working, then it stopped").
-     * Examine rows never act.
+     * Default action for a single world tap = the engine's left-click default
+     * EXACTLY: TS runs `doAction(menuNumEntries - 1)` — the LAST row of the
+     * Examine-bubbled menu, i.e. the PRIMARY (op1) row of the FRONTMOST
+     * picked entity (`menuAt` returns rows in TS order, where index 0 draws
+     * at the bottom and the last row on top). Tapping an NPC in front of a
+     * tree therefore talks to the NPC, not the tree — the old "first
+     * actionable row" rule auto-ran the FARTHEST entity's op, one source of
+     * the "client actions inconsistent" report. A WALK/Examine last row
+     * means "no actionable default" (Examine never acts; walk walks).
      */
     private fun primaryTapAction(
         items: List<rs.lostcity.client377.game.client.GameLoop.WorldMenuItem>,
-    ): rs.lostcity.client377.game.client.GameLoop.WorldMenuItem? = items.firstOrNull {
-        it.action != rs.lostcity.client377.game.client.GameLoop.WorldAction.WALK &&
-            !it.label.contains("Examine")
+    ): rs.lostcity.client377.game.client.GameLoop.WorldMenuItem? = items.lastOrNull()?.let {
+        if (it.action == rs.lostcity.client377.game.client.GameLoop.WorldAction.WALK ||
+            it.label.contains("Examine")
+        ) {
+            null
+        } else {
+            it
+        }
     }
 
     private val scope = CoroutineScope(
