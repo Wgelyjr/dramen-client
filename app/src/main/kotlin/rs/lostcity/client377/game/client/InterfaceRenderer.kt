@@ -39,6 +39,10 @@ object InterfaceRenderer {
     private var modelCache: rs.lostcity.client377.game.datastruct.LruCache<ModelNode>? =
         rs.lostcity.client377.game.datastruct.LruCache(30)
 
+    /** Last composed design preview (TS idkDesignRedraw pairing). */
+    private var designPreviewRevision = -1L
+    private var designModel: Model? = null
+
     /** TS `IfType.getTempModel`: resolve + anim-copy the component model. */
     private fun getTempModel(state: InterfaceState, com: IfType, primaryFrame: Int, secondaryFrame: Int, active: Boolean): Model? {
         val cache = modelCache ?: return null
@@ -104,6 +108,64 @@ object InterfaceRenderer {
     }
 
     /**
+     * TS `clientComponent` CC_DESIGN_PREVIEW tail: compose the design
+     * preview (7 kit models + recolors + ready-anim frame 0) and cache it
+     * under IfType model type 5 / id 0 — the key [getTempModel] reads. The
+     * cache entry is refreshed whenever the design revision moves, so an LRU
+     * eviction between edits cannot strand the component on a stale model.
+     */
+    private fun ensureDesignPreview(state: InterfaceState, com: IfType) {
+        val cache = modelCache ?: return
+        val key = (5 shl 16).toLong()
+        if (state.designRevision == designPreviewRevision && designModel != null) {
+            // Re-seat after an LRU eviction rather than strand the component.
+            if (cache.find(key) == null) {
+                cache.put(ModelNode(designModel), key)
+            }
+            com.model1Type = 5
+            com.model1Id = 0
+            return
+        }
+        val models = arrayOfNulls<Model>(7)
+        var count = 0
+        for (part in 0 until 7) {
+            val kit = state.designParts[part]
+            if (kit >= 0) {
+                val idk = rs.lostcity.client377.game.config.IdkType.list.getOrNull(kit) ?: continue
+                if (!idk.checkModel()) {
+                    return // models still downloading; TS bails the same way
+                }
+                models[count++] = idk.getModelNoCheck()
+            }
+        }
+        val composed = Model.combineForAnim(models, count) ?: return
+        for (part in 0 until 5) {
+            val colour = state.designColours[part]
+            if (colour != 0) {
+                val recol = rs.lostcity.client377.game.dash3d.ClientPlayer.RECOL_1D[part]
+                composed.recolour(recol[0], recol[colour])
+                if (part == 1) {
+                    val recol2 = rs.lostcity.client377.game.dash3d.ClientPlayer.RECOL_2D
+                    composed.recolour(recol2[0], recol2[colour])
+                }
+            }
+        }
+        composed.prepareAnim()
+        state.headPlayer?.let { player ->
+            val frames = SeqType.list.getOrNull(player.readyanim)?.frames
+            if (frames != null && frames.isNotEmpty()) {
+                composed.animate(frames[0].toInt())
+            }
+        }
+        composed.calculateNormals(64, 850, -30, -50, -30, true)
+        com.model1Type = 5
+        com.model1Id = 0
+        designPreviewRevision = state.designRevision
+        designModel = composed
+        cache.put(ModelNode(composed), key)
+    }
+
+    /**
      * Draw [root] at (x, y) with [scrollY] applied (TS `drawInterface`).
      * [state] supplies the var VM + hover ids; [worldCycle] drives spin anims.
      */
@@ -152,6 +214,10 @@ object InterfaceRenderer {
         val children = root.children!!
         for (i in children.indices) {
             val child = IfType.list[children[i]] ?: continue
+            state.clientComponent(child, worldCycle)
+            if (child.clientCode == InterfaceState.CC_DESIGN_PREVIEW) {
+                ensureDesignPreview(state, child)
+            }
             var childX = (root.childX?.getOrNull(i) ?: 0) + x + child.x
             var childY = (root.childY?.getOrNull(i) ?: 0) + y - scrollY + child.y
 

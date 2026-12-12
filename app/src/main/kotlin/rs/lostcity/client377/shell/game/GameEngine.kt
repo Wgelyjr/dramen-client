@@ -457,7 +457,7 @@ class GameEngine : ViewModel() {
         val vx = ((x - dst.left) / dst.width() * cw + (vw - cw) / 2f).toInt()
         val vy = ((y - dst.top) / dst.height() * ch + (vh - ch) / 2f).toInt()
         if (vx !in 0 until vw || vy !in 0 until vh) {
-
+            android.util.Log.i("LC377DBG", "tap drop ($x,$y) dst=$dst -> ($vx,$vy) v=$vw x $vh")
             return
         }
         scope.launch(kotlinx.coroutines.Dispatchers.Default) {

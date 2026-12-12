@@ -1,6 +1,7 @@
 package rs.lostcity.client377.game.client
 
 import rs.lostcity.client377.game.config.ButtonType
+import rs.lostcity.client377.game.config.IdkType
 import rs.lostcity.client377.game.config.IfType
 import rs.lostcity.client377.game.config.ObjType
 import rs.lostcity.client377.game.config.VarBitType
@@ -14,6 +15,7 @@ import rs.lostcity.client377.game.graphics.Pix32
 import rs.lostcity.client377.game.graphics.PixFont
 import rs.lostcity.client377.game.io.JagFile
 import rs.lostcity.client377.game.io.Packet
+import kotlin.math.sin
 
 /**
  * Interface engine state (docs/android-ui-plan.md §4): the server-driven
@@ -707,13 +709,20 @@ class InterfaceState(
         session.login?.flushOut()
     }
 
-    /** IF_BUTTON for [com] (TS 9652-9682 with the clientButton guard). */
+    /**
+     * IF_BUTTON for [com] (TS 11837-11848): a clientcode component runs
+     * through [clientButton] FIRST — the packet rides out unless the handler
+     * suppresses it (logout-confirm). Exactly one [clientButton] call per
+     * press: kit/recolour arrows and Accept mutate state (and Accept sends
+     * IDK_SAVEDESIGN), so double-invocation would double-step them.
+     */
     fun sendIfButton(com: IfType) {
-        if (!clientButton(com)) {
-            android.util.Log.i("LC377DBG", "-> IF_BUTTON com=${com.id}")
-            out(ClientProt.IF_BUTTON)?.p2(com.id)
-            flush()
+        if (com.clientCode > 0 && !clientButton(com)) {
+            return
         }
+        android.util.Log.i("LC377DBG", "-> IF_BUTTON com=${com.id}")
+        out(ClientProt.IF_BUTTON)?.p2(com.id)
+        flush()
     }
 
     /** OPHELD[1..5] on an inventory slot (TS 9451-9471 field variants). */
@@ -1093,9 +1102,6 @@ class InterfaceState(
         if (com.type == rs.lostcity.client377.game.config.ComponentType.TYPE_INV) {
             return runItemMenuLabels(com, slot)
         }
-        if (clientButton(com)) {
-            return null
-        }
         pressButton(com)
         return null
     }
@@ -1137,11 +1143,13 @@ class InterfaceState(
 
 
     /**
-     * TS `clientComponent` (11239, 377 scope): the logout-confirm panel text
-     * and the scripted "Please wait..." placeholder. Friends/ignore lists need
-     * the friend server (out of slice) and stay untouched.
+     * TS `clientComponent` (12659 per-component draw pass): the logout-confirm
+     * panel text, the "Please wait..." placeholder, the design preview spin
+     * (modelXAn/modelYAn — the preview MODEL itself is composed and cached by
+     * the renderer, which owns the model LRU) and the gender-switch button
+     * graphics. Friends/ignore lists need the friend server (out of slice).
      */
-    fun clientComponent(com: IfType) {
+    fun clientComponent(com: IfType, worldCycle: Int = 0) {
         when (com.clientCode) {
             130 -> {
                 com.text = "Would you like to log out?"
@@ -1151,26 +1159,164 @@ class InterfaceState(
                 com.text = "Please wait..."
                 com.buttonType = 0
             }
+            CC_DESIGN_PREVIEW -> {
+                if (designParts.all { it == -1 }) {
+                    validateDesign() // configs loaded after construction
+                }
+                com.modelXAn = 150
+                com.modelYAn = (sin(worldCycle / 40.0) * 256.0).toInt() and 0x7ff
+            }
+            CC_SWITCH_TO_MALE -> {
+                if (designButton1 == null) {
+                    designButton1 = com.graphic
+                    designButton2 = com.graphic2
+                }
+                com.graphic = if (designGender) designButton2 else designButton1
+            }
+            CC_SWITCH_TO_FEMALE -> {
+                if (designButton1 == null) {
+                    designButton1 = com.graphic
+                    designButton2 = com.graphic2
+                }
+                com.graphic = if (designGender) designButton1 else designButton2
+            }
             else -> Unit
         }
     }
 
+    // === character design (TS idkDesign*) ================================
+
+    /** TS `idkDesignGender`: true = male (the IDK_SAVEDESIGN p1 inverts). */
+    var designGender = true
+    val designParts = IntArray(7) { -1 }
+    val designColours = IntArray(5)
+
+    /** TS `idkDesignRedraw` as a revision counter; drives preview rebuilds. */
+    var designRevision = 0L
+        private set
+
+    /** TS `idkDesignButton1/2`: the gender toggle's original graphics. */
+    var designButton1: Pix32? = null
+    var designButton2: Pix32? = null
+
+    /** TS `validateIdkDesign`: snap every slot to the first legal kit. */
+    fun validateDesign() {
+        designRevision++
+        if (IdkType.numDefinitions == 0) {
+            return
+        }
+        for (i in 0 until 7) {
+            designParts[i] = -1
+            for (j in 0 until IdkType.numDefinitions) {
+                val idk = IdkType.list[j]
+                if (!idk.disable && idk.part == i + (if (designGender) 0 else 7)) {
+                    designParts[i] = j
+                    break
+                }
+            }
+        }
+    }
+
+    /** TS `clientButton` CC_CHANGE_*: step one kit through the idk list. */
+    private fun designKitShift(part: Int, direction: Int) {
+        var kit = designParts.getOrElse(part) { -1 }
+        if (kit == -1) {
+            return
+        }
+        val n = IdkType.numDefinitions
+        while (true) {
+            kit += if (direction == 0) -1 else 1
+            if (kit < 0) {
+                kit = n - 1
+            }
+            if (kit >= n) {
+                kit = 0
+            }
+            val idk = IdkType.list.getOrNull(kit) ?: continue
+            if (!idk.disable && idk.part == part + (if (designGender) 0 else 7)) {
+                designParts[part] = kit
+                designRevision++
+                return
+            }
+        }
+    }
+
+    /** TS `clientButton` CC_RECOLOUR_*: step one colour through recol1d. */
+    private fun designColourShift(part: Int, direction: Int) {
+        val n = rs.lostcity.client377.game.dash3d.ClientPlayer.RECOL_1D[part].size
+        var colour = designColours.getOrElse(part) { 0 } + (if (direction == 0) -1 else 1)
+        if (colour < 0) {
+            colour = n - 1
+        }
+        if (colour >= n) {
+            colour = 0
+        }
+        designColours[part] = colour
+        designRevision++
+    }
+
+    /**
+     * TS `clientButton` CC_ACCEPT_DESIGN: IDK_SAVEDESIGN — gender byte (male
+     * sends 0, TS `p1(gender ? 0 : 1)`), 7 kit ids (−1 → 0xFF, the engine's
+     * decoder maps 255 back to −1), 5 colour indices. Fixed payload 13, so
+     * the fork wire (opcode 27) frames without a size byte.
+     */
+    private fun sendIdkSaveDesign() {
+        val pkt = out(ClientProt.IDK_SAVEDESIGN) ?: return
+        pkt.p1(if (designGender) 0 else 1)
+        for (i in 0 until 7) {
+            pkt.p1(designParts[i])
+        }
+        for (i in 0 until 5) {
+            pkt.p1(designColours[i])
+        }
+        flush()
+    }
+
+    init {
+        resetDesign()
+    }
+
+    /** TS world-reset design init (Client.ts 4372). */
+    fun resetDesign() {
+        designGender = true
+        validateDesign()
+        for (i in 0 until 5) {
+            designColours[i] = 0
+        }
+    }
+
+    /**
+     * TS `clientButton` (13706; design-panel scope): run the clientcode's
+     * local handler. The return is the TS `notify` flag gating the IF_BUTTON
+     * send; every in-scope code falls through to true, as in TS — the logout
+     * pair keeps the 377-scope dialog bookkeeping.
+     */
     fun clientButton(com: IfType): Boolean {
-        var comId = com.id
-        var changed = false
         if (pauseButtonName == null && com.clientCode == CC_LOGOUT) {
             closeDialog()
-            comId = -1
-        } else if (com.clientCode != 0) {
-            changed = true
-            when (com.clientCode) {
-                CC_LOGOUT -> session.close()
-                else -> Unit
+            return true
+        }
+        when (com.clientCode) {
+            CC_LOGOUT -> session.close()
+            in CC_CHANGE_HEAD_L..CC_CHANGE_FEET_R ->
+                designKitShift((com.clientCode - CC_CHANGE_HEAD_L) / 2, com.clientCode and 1)
+            in CC_RECOLOUR_HAIR_L..CC_RECOLOUR_SKIN_R ->
+                designColourShift((com.clientCode - CC_RECOLOUR_HAIR_L) / 2, com.clientCode and 1)
+            CC_SWITCH_TO_MALE -> if (!designGender) {
+                designGender = true
+                validateDesign()
             }
+            CC_SWITCH_TO_FEMALE -> if (designGender) {
+                designGender = false
+                validateDesign()
+            }
+            CC_ACCEPT_DESIGN -> sendIdkSaveDesign()
+            else -> Unit
         }
         // (BUTTON_TARGET does NOT belong here — TS clientButton has no target
         // branch; the old resumedPauseButton write suppressed dialog resumes.)
-        return changed && comId == -1
+        return true
     }
 
     /** Close a pause dialog and clear its state (TS closeModal bookkeeping). */
@@ -1189,6 +1335,16 @@ class InterfaceState(
 
         /** ClientCode.CC_LOGOUT (logout button on the settings panel). */
         const val CC_LOGOUT = 205
+
+        /** ClientCode design-panel codes (ClientCode.ts 300-327). */
+        const val CC_CHANGE_HEAD_L = 300
+        const val CC_CHANGE_FEET_R = 313
+        const val CC_RECOLOUR_HAIR_L = 314
+        const val CC_RECOLOUR_SKIN_R = 323
+        const val CC_SWITCH_TO_MALE = 324
+        const val CC_SWITCH_TO_FEMALE = 325
+        const val CC_ACCEPT_DESIGN = 326
+        const val CC_DESIGN_PREVIEW = 327
     }
 }
 

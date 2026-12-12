@@ -318,9 +318,10 @@ class GameLoop(
         }
         // A component with a buttonType (option rows, the continue button)
         // presses; plain text and containers (-1) fall through to
-        // click-to-continue in the shell.
-        val actionable = hit.buttonType >= 0 || hit.clientCode != 0
-        if (!actionable || st.clientButton(hit)) return false
+        // click-to-continue in the shell. Clientcode buttons (design kit,
+        // gender, Accept, logout) run their handler inside
+        // InterfaceState.sendIfButton — exactly once per press, TS-style.
+        if (hit.buttonType < 0 && hit.clientCode == 0) return false
         st.pressButton(hit)
         st.pressedCom = hit.id
         return true
@@ -401,7 +402,10 @@ class GameLoop(
                     if (mx in 0 until root.width && my in 0 until root.height) {
                         tapComponent(st, root, mx.toInt(), my.toInt(), 0, 0)?.let { return it }
                     }
-                    return emptyList()
+                    // TS: the tutorial overlay is a hint layer — a click that
+                    // hits no interactive component falls through to the
+                    // world (swallowing it strands the player, v0.31.32).
+                    return null
                 }
             }
             val ox = (viewWidth - root.width) / 2
@@ -627,7 +631,7 @@ class GameLoop(
         }
         val com = InterfaceRenderer.hitComponent(root, x, y, 0, 0, 0)
         if (com == null) return emptyList()
-        if (!st.clientButton(com)) st.pressButton(com)
+        st.pressButton(com)
         return emptyList()
     }
 
