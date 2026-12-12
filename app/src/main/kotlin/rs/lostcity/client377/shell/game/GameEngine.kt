@@ -541,7 +541,7 @@ class GameEngine : ViewModel() {
         warmedHost = host
         scope.launch(Dispatchers.IO) {
             runCatching {
-                rs.lostcity.client377.game.net.LoginSession.fetchJagChecksum(host)
+                rs.lostcity.client377.game.net.LoginSession.fetchJagChecksum(host, WorldProbe.secure(server))
             }.onSuccess {
                 if (it.size == 9) warmedCrcs = it to host
             }.onFailure { warmedHost = null }
@@ -735,7 +735,11 @@ class GameEngine : ViewModel() {
         GameLog.i("LC377", "startWorld server=$host user=${if (username.isBlank()) "dev(${rs.lostcity.client377.game.net.DEV_USER})" else user}")
         status.value = EngineStatus.CONNECTING
         worldJob = scope.launch {
-            val loop = rs.lostcity.client377.game.client.GameLoop(httpClient, host, cacheStore = cacheDir)
+            val loop = rs.lostcity.client377.game.client.GameLoop(
+                httpClient, host,
+                cacheStore = cacheDir,
+                secure = WorldProbe.secure(server),
+            )
             loop.hideRoofs = hideRoofs
             worldLoop = loop
             try {

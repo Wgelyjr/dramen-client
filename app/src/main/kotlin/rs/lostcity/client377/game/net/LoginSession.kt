@@ -18,6 +18,9 @@ val DEV_RSA_E: BigInteger = BigInteger(
 
 const val CLIENT_VERSION = 377
 
+/** Fork revision (2004Scape worlds reject 377 and demand 289). */
+const val LEGACY_REVISION = 289
+
 /**
  * The shell's dev account (login form left blank). The engine's wire login
  * rejects empty username/password (`World.ts` requires 1–12 / 1–20 chars),
@@ -65,8 +68,9 @@ class LoginSession private constructor(
 
     companion object {
         /** Nine `/crc` ints for the login packet (TS `getJagChecksums`). */
-        fun fetchJagChecksum(host: String): IntArray {
-            val crc = java.net.URL("http://$host/crc").openStream().use { it.readBytes() }
+        fun fetchJagChecksum(host: String, secure: Boolean = false): IntArray {
+            val scheme = if (secure) "https" else "http"
+            val crc = java.net.URL("$scheme://$host/crc").openStream().use { it.readBytes() }
             val packet = Packet(crc)
             return IntArray(9) { packet.g4() }
         }
@@ -82,11 +86,25 @@ class LoginSession private constructor(
             rsaE: BigInteger = DEV_RSA_E,
             maxAttempts: Int = 5,
             random: Random = Random.Default,
+            secure: Boolean = false,
+            clientVersion: Int = CLIENT_VERSION,
         ): LoginResult {
             var attempts = 0
             while (++attempts <= maxAttempts) {
-                when (val r = attempt(host, username, password, jagChecksum, reconnect, rsaN, rsaE, random)) {
-                    is LoginResult.Rejected -> if (r.responseCode == 1) continue else return r
+                when (val r = attempt(host, username, password, jagChecksum, reconnect, rsaN, rsaE, random, secure, clientVersion)) {
+                    is LoginResult.Rejected -> when {
+                        r.responseCode == 1 -> continue
+                        // code 6 doubles as "client is out of date": forks
+                        // stamp their own revision (rs2.elyworks.net is
+                        // 2004Scape and demands 289, not our 377). Retry once
+                        // with the legacy revision, then give up (v0.31.28).
+                        r.responseCode == 6 && clientVersion == CLIENT_VERSION ->
+                            return login(
+                                host, username, password, jagChecksum, reconnect,
+                                rsaN, rsaE, maxAttempts, random, secure, LEGACY_REVISION,
+                            )
+                        else -> return r
+                    }
                     else -> return r
                 }
             }
@@ -102,14 +120,16 @@ class LoginSession private constructor(
             rsaN: BigInteger,
             rsaE: BigInteger,
             random: Random,
+            secure: Boolean,
+            clientVersion: Int,
         ): LoginResult {
             val stream = try {
-                ClientStream.open(host)
+                ClientStream.open(host, secure)
             } catch (e: Exception) {
                 return LoginResult.Failed("connect: ${e.message}")
             }
             return try {
-                doAttempt(stream, username, password, jagChecksum, reconnect, rsaN, rsaE, random)
+                doAttempt(stream, username, password, jagChecksum, reconnect, rsaN, rsaE, random, clientVersion)
             } catch (e: Exception) {
                 stream.close()
                 LoginResult.Failed("login: ${e.message}")
@@ -125,6 +145,7 @@ class LoginSession private constructor(
             rsaN: BigInteger,
             rsaE: BigInteger,
             random: Random,
+            clientVersion: Int = CLIENT_VERSION,
         ): LoginResult {
             val userhash = JString.toUserhash(username)
             val loginServer = ((userhash shr 16) and 0x1f).toInt()
@@ -166,7 +187,7 @@ class LoginSession private constructor(
                 loginout.p1(if (reconnect) 18 else 16)
                 loginout.p1(out.pos + 36 + 1 + 2 + 1)
                 loginout.p1(255)
-                loginout.p2(CLIENT_VERSION)
+                loginout.p2(clientVersion)
                 loginout.p1(0) // lowMem
                 for (i in 0 until 9) {
                     loginout.p4(jagChecksum[i])

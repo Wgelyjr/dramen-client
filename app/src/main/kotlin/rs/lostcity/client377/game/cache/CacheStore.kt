@@ -156,8 +156,9 @@ class CacheStore(
 
     private suspend fun demand(): OnDemandClient = mutex.withLock {
         onDemand?.let { return it }
-        val host = baseUrl.removePrefix("http://").removePrefix("https://").substringBefore('/')
-        val client = OnDemandClient(http, WorldProbe.wsUrl(host))
+        // wsUrl() honors the baseUrl scheme (wss for https entries); the port
+        // is always explicit in baseUrl.
+        val client = OnDemandClient(http, WorldProbe.wsUrl(baseUrl))
         client.connect()
         onDemand = client
         status.value = status.value.copy(stage = Stage.ONDEMAND, error = null)

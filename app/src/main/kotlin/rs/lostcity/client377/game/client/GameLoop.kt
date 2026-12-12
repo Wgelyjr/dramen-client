@@ -33,9 +33,11 @@ class GameLoop(
     viewWidth0: Int = ScenePreview.WIDTH,
     viewHeight0: Int = ScenePreview.HEIGHT,
     private val cacheStore: java.io.File? = null,
+    /** TLS to a public reverse-proxied engine (`wss://host`, v0.31.28). */
+    private val secure: Boolean = false,
 ) {
-    private val base = "http://$host"
-    private val wsUrl = "ws://$host"
+    private val base = "${if (secure) "https" else "http"}://$host"
+    private val wsUrl = "${if (secure) "wss" else "ws"}://$host"
 
     private var session: GameSession? = null
 
@@ -705,8 +707,8 @@ class GameLoop(
         jagChecksum: IntArray? = null,
     ) {
         if (session != null) return
-        val crcs = jagChecksum?.takeIf { it.size == 9 } ?: LoginSession.fetchJagChecksum(host)
-        val result = LoginSession.login(host, username, password, crcs, reconnect = reconnect)
+        val crcs = jagChecksum?.takeIf { it.size == 9 } ?: LoginSession.fetchJagChecksum(host, secure)
+        val result = LoginSession.login(host, username, password, crcs, reconnect = reconnect, secure = secure)
         val success = result as? LoginResult.Success ?: error(
             if (result is LoginResult.Rejected) {
                 "login failed: Rejected(responseCode=${result.responseCode}): " +

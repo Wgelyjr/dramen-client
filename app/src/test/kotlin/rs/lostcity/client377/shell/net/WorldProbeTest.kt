@@ -1,6 +1,8 @@
 package rs.lostcity.client377.shell.net
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WorldProbeTest {
@@ -19,7 +21,21 @@ class WorldProbeTest {
     fun fullUrlsNormalizeToHostPort() {
         assertEquals("192.168.1.20" to 8888, WorldProbe.normalizeServer("http://192.168.1.20:8888/rs2.cgi"))
         assertEquals("world.example" to 443, WorldProbe.normalizeServer("wss://world.example:443/"))
-        assertEquals("lan.host" to WorldProbe.DEFAULT_PORT, WorldProbe.normalizeServer("https://lan.host/other#frag"))
+        // wss/https scheme without a port means the TLS port (v0.31.28 —
+        // public entry wss://rs2.elyworks.net behind nginx)
+        assertEquals("lan.host" to 443, WorldProbe.normalizeServer("https://lan.host/other#frag"))
+    }
+
+    @Test
+    fun tlsIsChosenBySchemeOrPort() {
+        assertTrue(WorldProbe.secure("wss://rs2.elyworks.net/"))
+        assertTrue(WorldProbe.secure("https://rs2.elyworks.net"))
+        assertTrue(WorldProbe.secure("rs2.elyworks.net:443"))
+        assertFalse(WorldProbe.secure("10.55.1.21:8888"))
+        assertFalse(WorldProbe.secure("world.example"))
+        assertEquals("wss://rs2.elyworks.net:443/", WorldProbe.wsUrl("wss://rs2.elyworks.net"))
+        assertEquals("https://rs2.elyworks.net:443", WorldProbe.httpBase("wss://rs2.elyworks.net"))
+        assertEquals("ws://10.55.1.21:8888/", WorldProbe.wsUrl("10.55.1.21:8888"))
     }
 
     @Test

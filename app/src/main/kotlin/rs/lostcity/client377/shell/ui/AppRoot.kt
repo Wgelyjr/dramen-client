@@ -719,8 +719,10 @@ private fun LoginSessionCard(server: String) {
                     worker = scope.launch {
                         val result = withContext(Dispatchers.IO) {
                             try {
-                                val checksums = LoginSession.fetchJagChecksum(server)
-                                LoginSession.login(server, username, password, checksums)
+                                val authority = WorldProbe.authority(server)
+                                val secure = WorldProbe.secure(server)
+                                val checksums = LoginSession.fetchJagChecksum(authority, secure)
+                                LoginSession.login(authority, username, password, checksums, secure = secure)
                             } catch (e: Exception) {
                                 LoginResult.Failed(e.message ?: e.javaClass.simpleName)
                             }

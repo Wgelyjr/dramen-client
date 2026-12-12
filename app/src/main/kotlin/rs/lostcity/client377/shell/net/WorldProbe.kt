@@ -31,13 +31,37 @@ object WorldProbe {
     /** Engine `WEB_PORT` default on Linux (Environment.ts). */
     const val DEFAULT_PORT = 8888
 
-    /** "host", "host:port", or a full URL → (host, port). */
-    fun normalizeServer(raw: String, defaultPort: Int = DEFAULT_PORT): Pair<String, Int> {        var s = raw.trim()
-            .removePrefix("http://").removePrefix("https://")
+    /** TLS engine port (public reverse-proxy entry). */
+    const val TLS_PORT = 443
+
+    /** TLS requested by the scheme (v0.31.28 — public entry like
+     * `wss://rs2.elyworks.net/` fronts the engine behind nginx; the LAN dev
+     * world stays plain `ws://host:8888`). */
+    fun secure(raw: String): Boolean {
+        val s = raw.trim().lowercase()
+        if (s.startsWith("wss://") || s.startsWith("https://")) return true
+        // plain host forms: 443 means TLS (the only port a public engine
+        // proxy terminates ws on besides an explicit scheme)
+        return authorityPort(s) == 443
+    }
+
+    private fun authorityPort(s: String): Int? =
+        s.removePrefix("http://").removePrefix("https://")
+            .removePrefix("ws://").removePrefix("wss://")
+            .substringBefore('/').substringBefore('#')
+            .substringAfter(':', "").trim().toIntOrNull()
+
+    /** "host", "host:port", or a full URL → (host, port). A `wss/https` scheme
+     * without an explicit port means 443. */
+    fun normalizeServer(raw: String, defaultPort: Int = DEFAULT_PORT): Pair<String, Int> {
+        var s = raw.trim()
+        val secure = s.startsWith("wss://", true) || s.startsWith("https://", true)
+        s = s.removePrefix("http://").removePrefix("https://")
             .removePrefix("ws://").removePrefix("wss://")
         s = s.substringBefore('/').substringBefore('#')
         val host = s.substringBefore(':').trim()
-        val port = s.substringAfter(':', "").trim().toIntOrNull() ?: defaultPort
+        val port = s.substringAfter(':', "").trim().toIntOrNull()
+            ?: if (secure) TLS_PORT else defaultPort
         return host to port
     }
 
@@ -49,12 +73,14 @@ object WorldProbe {
 
     fun httpBase(server: String, defaultPort: Int = DEFAULT_PORT): String {
         val (host, port) = normalizeServer(server, defaultPort)
-        return "http://$host:$port"
+        val scheme = if (port == TLS_PORT || secure(server)) "https" else "http"
+        return "$scheme://$host:$port"
     }
 
     fun wsUrl(server: String, defaultPort: Int = DEFAULT_PORT): String {
         val (host, port) = normalizeServer(server, defaultPort)
-        return "ws://$host:$port/"
+        val scheme = if (port == TLS_PORT || secure(server)) "wss" else "ws"
+        return "$scheme://$host:$port/"
     }
 
     fun defaultClient(): OkHttpClient = OkHttpClient.Builder()

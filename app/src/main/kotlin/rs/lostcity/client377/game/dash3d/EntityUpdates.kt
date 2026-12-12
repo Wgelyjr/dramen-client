@@ -450,6 +450,21 @@ class EntityUpdates(
                 val localZ = buf.gBit(7)
                 val localX = buf.gBit(7)
 
+                // Watchdog (user report "teleported ~50 tiles while walking"):
+                // this packet is the ONLY way the engine can jump the local
+                // player; record it with absolute coords for the roam monitor.
+                run {
+                    val sX = if (localX > 63) localX - 128 else localX
+                    val sZ = if (localZ > 63) localZ - 128 else localZ
+                    android.util.Log.i(
+                        "LC377TP",
+                        "TELEPORT jump=$jump base=$baseX,$baseZ " +
+                            "abs=${baseX + sX},${baseZ + sZ} " +
+                            "was=${baseX + localPlayer.routeX[0]},${baseZ + localPlayer.routeZ[0]} " +
+                            "cycle=$loopCycle",
+                    )
+                }
+
                 localPlayer.teleport(jump == 1, localX, localZ)
 
                 val extendedInfo = buf.gBit(1)
