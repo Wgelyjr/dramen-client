@@ -19,6 +19,9 @@ class GameSession(val login: LoginSession?) {
 
     val snapshot = GameSnapshot()
 
+    /** Negotiated 289 fork protocol (opcode tables already remapped). */
+    val legacy: Boolean get() = login?.legacy == true
+
     /**
      * When set (live world loop), entity streams are decoded into it on the
      * pump thread; handlers run under `entities.lock` with the draw path.
@@ -79,6 +82,7 @@ class GameSession(val login: LoginSession?) {
     private var pendingBytes = 0
 
     fun handle(opcode: Int, pkt: Packet) {
+        if (opcode < 0) return // fork packet we do not speak (legacy framing)
         // LC377DBG: gap-inbound probe — flags any >3 s silence mid-world.
         val now = System.currentTimeMillis()
         if (lastInAt > 0 && now - lastInAt > 3_000) {
@@ -103,8 +107,13 @@ class GameSession(val login: LoginSession?) {
         when (opcode) {
             ServerProt.REBUILD_NORMAL -> {
                 // 377: p2(zoneZ) then p2_alt3(zoneX) (289 order was X,Z)
-                snapshot.zoneZ = pkt.g2()
-                snapshot.zoneX = pkt.g2_alt3()
+                if (legacy) {
+                    snapshot.zoneX = pkt.g2()
+                    snapshot.zoneZ = pkt.g2()
+                } else {
+                    snapshot.zoneZ = pkt.g2()
+                    snapshot.zoneX = pkt.g2_alt3()
+                }
                 snapshot.sceneState = 1
             }
 
@@ -112,8 +121,13 @@ class GameSession(val login: LoginSession?) {
                 // 377 UpdatePid: pbool(members), p2_alt1(slot) (TS 7059-7062).
                 // The slot is how npc FACE_ENTITY values map back to the local
                 // player — without it npcs never face who they attack.
-                pkt.g1() // membersAccount (unused so far)
-                entities?.selfSlot = pkt.g2_alt1()
+                if (legacy) {
+                    pkt.g2() // uid (289 order: p2 uid, pbool members)
+                    pkt.g1()
+                } else {
+                    pkt.g1() // membersAccount (unused so far)
+                    entities?.selfSlot = pkt.g2_alt1()
+                }
             }
 
             ServerProt.NPC_INFO -> entities?.getNpcPos(pkt, pkt.pos + pkt.remaining())
@@ -121,31 +135,43 @@ class GameSession(val login: LoginSession?) {
             ServerProt.PLAYER_INFO -> entities?.getPlayerPos(pkt, pkt.pos + pkt.remaining())
 
             ServerProt.UPDATE_ZONE_PARTIAL_FOLLOWS -> {
-                // 377: p1_alt2(zoneX), p1_alt1(zoneZ)
+                // 377: p1_alt2(zoneX), p1_alt1(zoneZ); 289: plain p1, p1
                 val ents = entities
                 if (ents != null) {
-                    ents.zoneUpdateX = pkt.g1_alt2()
-                    ents.zoneUpdateZ = pkt.g1_alt1()
+                    if (legacy) {
+                        ents.zoneUpdateX = pkt.g1()
+                        ents.zoneUpdateZ = pkt.g1()
+                    } else {
+                        ents.zoneUpdateX = pkt.g1_alt2()
+                        ents.zoneUpdateZ = pkt.g1_alt1()
+                    }
                 }
             }
 
             ServerProt.UPDATE_ZONE_FULL_FOLLOWS -> {
                 // 377: p1_alt3(zoneZ) first, then p1_alt2(zoneX); clears the
-                // zone's ground items (TS Client 7445-7467)
+                // zone's ground items (TS Client 7445-7467). 289: X,Z plain.
                 val ents = entities
                 if (ents != null) {
-                    val zoneZ = pkt.g1_alt3()
-                    val zoneX = pkt.g1_alt2()
-                    ents.zoneFullFollows(zoneX, zoneZ)
+                    if (legacy) {
+                        val zoneX = pkt.g1()
+                        val zoneZ = pkt.g1()
+                        ents.zoneFullFollows(zoneX, zoneZ)
+                    } else {
+                        val zoneZ = pkt.g1_alt3()
+                        val zoneX = pkt.g1_alt2()
+                        ents.zoneFullFollows(zoneX, zoneZ)
+                    }
                 }
             }
 
             ServerProt.UPDATE_ZONE_PARTIAL_ENCLOSED -> {
-                // 377: p1(zoneX), p1_alt1(zoneZ), then packed zone packets
+                // 377: p1(zoneX), p1_alt1(zoneZ), then packed zone packets;
+                // 289: p1, p1
                 val ents = entities
                 if (ents != null) {
                     val zoneX = pkt.g1()
-                    val zoneZ = pkt.g1_alt1()
+                    val zoneZ = if (legacy) pkt.g1() else pkt.g1_alt1()
                     ents.zoneUpdate(zoneX, zoneZ, pkt, pkt.pos + pkt.remaining())
                 }
             }
@@ -167,14 +193,16 @@ class GameSession(val login: LoginSession?) {
             }
 
             ServerProt.MIDI_SONG -> {
-                val song = pkt.g2_alt3()
+                // 289: p2(id)
+                val song = if (legacy) pkt.g2() else pkt.g2_alt3()
                 Log.i("LC377", "midi: MIDI_SONG $song")
                 rs.lostcity.client377.game.sound.AudioEngine.onMidiSong(song)
             }
 
             ServerProt.MIDI_JINGLE -> {
-                val id = pkt.g2_alt1()
-                val delay = pkt.g3_alt3()
+                // 377: p2_alt1(id), p3_alt3(delay); 289: p2(id), p2(delay)
+                val id = if (legacy) pkt.g2() else pkt.g2_alt1()
+                val delay = if (legacy) pkt.g2() else pkt.g3_alt3()
                 Log.i("LC377", "midi: MIDI_JINGLE $id delay=$delay")
                 rs.lostcity.client377.game.sound.AudioEngine.onMidiJingle(id, delay)
             }
@@ -221,10 +249,20 @@ class GameSession(val login: LoginSession?) {
 
             ServerProt.SET_PLAYER_OP -> {
                 // 377 SetPlayerOp: p1_alt2(op), pjstr(value), p1(primary)
+                // 289: p1(op), p1(primary), pjstr(value)
                 val ents = entities
-                val index = pkt.g1_alt2()
-                var op: String? = pkt.gjstr()
-                val priority = pkt.g1()
+                val index: Int
+                var op: String?
+                val priority: Int
+                if (legacy) {
+                    index = pkt.g1()
+                    priority = pkt.g1()
+                    op = pkt.gjstr()
+                } else {
+                    index = pkt.g1_alt2()
+                    op = pkt.gjstr()
+                    priority = pkt.g1()
+                }
                 if (ents != null && index in 1..5) {
                     if (op != null && op.lowercase() == "null") {
                         op = null
@@ -237,9 +275,19 @@ class GameSession(val login: LoginSession?) {
             }
 
             ServerProt.UPDATE_STAT -> {
-                val stat = pkt.g1_alt2()
-                val effective = pkt.g1()
-                val xp = pkt.g4()
+                // 377: p1_alt2(stat), p1(level), p4(xp); 289: p1(stat), p4(xp), p1(level)
+                val stat: Int
+                val effective: Int
+                val xp: Int
+                if (legacy) {
+                    stat = pkt.g1()
+                    xp = pkt.g4()
+                    effective = pkt.g1()
+                } else {
+                    stat = pkt.g1_alt2()
+                    effective = pkt.g1()
+                    xp = pkt.g4()
+                }
                 if (stat in 0 until SKILL_COUNT) {
                     var base = 1
                     for (i in 0 until 98) {
@@ -256,7 +304,8 @@ class GameSession(val login: LoginSession?) {
 
             ServerProt.UPDATE_RUNENERGY -> snapshot.runEnergy = pkt.g1()
             ServerProt.UPDATE_RUNWEIGHT -> snapshot.runWeight = pkt.g2()
-            ServerProt.UPDATE_REBOOT_TIMER -> snapshot.rebootTimer = pkt.g2_alt1() * 30
+            ServerProt.UPDATE_REBOOT_TIMER -> // 289: p2(ticks)
+                snapshot.rebootTimer = (if (legacy) pkt.g2() else pkt.g2_alt1()) * 30
 
             // TS 6742/6821: game messages ride the chat console (type 0, plus
             // trade/duel/challenge request tags); privates unpack from WordPack.

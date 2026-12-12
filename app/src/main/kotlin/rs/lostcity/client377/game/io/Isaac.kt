@@ -1,7 +1,7 @@
 package rs.lostcity.client377.game.io
 
 /** ISAAC stream cipher (port of `io/Isaac.ts`); 377 login stream encryption. */
-class Isaac(seed: IntArray) {
+open class Isaac(seed: IntArray) {
 
     private var count: Int = 0
     private val rsl = IntArray(256)
@@ -17,7 +17,7 @@ class Isaac(seed: IntArray) {
         init()
     }
 
-    val nextInt: Int
+    open val nextInt: Int
         get() {
             if (count-- == 0) {
                 isaac()

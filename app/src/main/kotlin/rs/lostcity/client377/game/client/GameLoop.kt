@@ -39,6 +39,15 @@ class GameLoop(
     private val base = "${if (secure) "https" else "http"}://$host"
     private val wsUrl = "${if (secure) "wss" else "ws"}://$host"
 
+    /**
+     * Cache files are per-world-server: a 289 fork's `loc.dat` (5,117 locs)
+     * and a 377 engine's diverge, and sharing one directory meant switching
+     * worlds crashed the world build on the other's ids (v0.31.29). Every
+     * master/on-demand file now lives under a host-scoped directory.
+     */
+    private val cacheRoot: java.io.File? =
+        cacheStore?.resolve(host.replace(':', '_').replace(Regex("[^A-Za-z0-9._-]"), "_"))?.also { it.mkdirs() }
+
     private var session: GameSession? = null
 
     /** The server stream died mid-flight (see GameSession.pump): the cycle
@@ -217,7 +226,7 @@ class GameLoop(
      * silence the corresponding audio (music and sfx are independent).
      */
     suspend fun initAudio() {
-        val dir = cacheStore ?: return
+        val dir = cacheRoot ?: return
         if (audioStore != null) return
         try {
             val store = rs.lostcity.client377.game.cache.CacheStore(http, base, dir)
@@ -721,6 +730,7 @@ class GameLoop(
         game.login!!.beginOut(ClientProt.NO_TIMEOUT)
         game.login!!.flushOut()
         session = game
+        rs.lostcity.client377.game.dash3d.legacyEntityWire = game.login!!.legacy
     }
 
     /** Pump messages until `REBUILD_NORMAL` reports a zone (or [timeoutMs] elapses). */
@@ -744,14 +754,14 @@ class GameLoop(
         var capturedCollision: Array<rs.lostcity.client377.game.dash3d.CollisionMap?>? = null
         val result = LiveMapBuild.fetchAndBuild(
             http, base, wsUrl, zx, zz,
-            store = cacheStore,
+            store = cacheRoot,
             worldOut = { w, g -> capturedWorld = w; capturedGroundh = g },
             maplOut = { m -> capturedMapl = m },
             collisionOut = { c -> capturedCollision = c },
             prefetchAnims = true,
         )
         if (headicons[2] == null) {
-            headicons = LiveMapBuild.loadHeadicons(http, base, cacheStore)
+            headicons = LiveMapBuild.loadHeadicons(http, base, cacheRoot)
         }
         world = capturedWorld
         groundh = capturedGroundh
@@ -782,6 +792,7 @@ class GameLoop(
         ents.collision = capturedCollision
         entities = ents
         session?.entities = ents
+        rs.lostcity.client377.game.dash3d.legacyEntityWire = session?.legacy == true // shared with ClientPlayer
         loadInterfaceLayer()
         session?.drainStashed(ents)
         centreZoneX = zx
@@ -804,18 +815,18 @@ class GameLoop(
             val (config, media, title) = kotlinx.coroutines.coroutineScope {
                 val c = async(kotlinx.coroutines.Dispatchers.IO) {
                     rs.lostcity.client377.game.net.CacheBootstrap.fetchMaster(
-                        http, base, "interface", 3, crcs[3], cacheStore?.resolve("master-interface.bin"),
+                        http, base, "interface", 3, crcs[3], cacheRoot?.resolve("master-interface.bin"),
                     )
                 }
                 val m = async(kotlinx.coroutines.Dispatchers.IO) {
                     rs.lostcity.client377.game.net.CacheBootstrap.fetchMaster(
-                        http, base, "media", 4, crcs[4], cacheStore?.resolve("master-media.bin"),
+                        http, base, "media", 4, crcs[4], cacheRoot?.resolve("master-media.bin"),
                     )
                 }
                 // p11/p12/b12/q8 live in the title jag (TS prepareGame 876-879)
                 val t = async(kotlinx.coroutines.Dispatchers.IO) {
                     rs.lostcity.client377.game.net.CacheBootstrap.fetchMaster(
-                        http, base, "title", 1, crcs[1], cacheStore?.resolve("master-title.bin"),
+                        http, base, "title", 1, crcs[1], cacheRoot?.resolve("master-title.bin"),
                     )
                 }
                 Triple(c.await(), m.await(), t.await())
@@ -839,6 +850,7 @@ class GameLoop(
             miniMap.load(media.jagFile)
             ifaces = st
             session.ifaces = st
+            st.legacy = session.legacy
         }.onFailure {
             GameLog.w("LC377", "interface layer unavailable: ${it.message}")
         }
@@ -1861,7 +1873,10 @@ class GameLoop(
                 val gx = item.paramB + ents.baseX
                 val gz = item.paramC + ents.baseZ
                 val a = item.paramA
-                when (objOp) {
+                if (session?.legacy == true) {
+                    // 289: plain x, z, obj for every OPOBJn
+                    out.p2(gx); out.p2(gz); out.p2(a)
+                } else when (objOp) {
                     0 -> {
                         out.p2_alt2(gx); out.p2(gz); out.p2_alt3(a)
                     }
@@ -1921,8 +1936,10 @@ class GameLoop(
                     intArrayOf(ClientProt.OPPLAYER1, ClientProt.OPPLAYER2, ClientProt.OPPLAYER3, ClientProt.OPPLAYER4, ClientProt.OPPLAYER5)[opIndex]
                 },
             )
-            // TS per-op packet writer variants
-            when {
+            // TS per-op packet writer variants; 289: plain g2 slot
+            if (session?.legacy == true) {
+                out.p2(item.paramA)
+            } else when {
                 isNpc && opIndex == 0 -> out.p2_alt1(item.paramA)
                 isNpc && opIndex == 1 -> out.p2_alt2(item.paramA)
                 isNpc && opIndex == 2 -> out.p2_alt3(item.paramA)
@@ -2031,7 +2048,12 @@ class GameLoop(
         }
         val login = session?.login ?: return
         val out = login.beginOut(ClientProt.OPNPCU)
-        out.p2(npcSlot); out.p2_alt1(obj); out.p2_alt3(com); out.p2(slot)
+        if (session?.legacy == true) {
+            // 289: npcSlot, obj, slot, com all plain
+            out.p2(npcSlot); out.p2(obj); out.p2(slot); out.p2(com)
+        } else {
+            out.p2(npcSlot); out.p2_alt1(obj); out.p2_alt3(com); out.p2(slot)
+        }
         login.flushOut()
     }
 
@@ -2046,8 +2068,14 @@ class GameLoop(
         tryMoveClick(ents, x, z, false, 1, 1, 0, 0, 0, ClientProt.MOVE_OPCLICK)
         val login = session?.login ?: return
         val out = login.beginOut(ClientProt.OPLOCU)
-        out.p2_alt1(locId); out.p2_alt1(com); out.p2_alt1(obj); out.p2_alt1(z + ents.baseZ)
-        out.p2(slot); out.p2_alt3(x + ents.baseX)
+        if (session?.legacy == true) {
+            // 289: x, z, loc, obj, slot, com all plain
+            out.p2(x + ents.baseX); out.p2(z + ents.baseZ); out.p2(locId)
+            out.p2(obj); out.p2(slot); out.p2(com)
+        } else {
+            out.p2_alt1(locId); out.p2_alt1(com); out.p2_alt1(obj); out.p2_alt1(z + ents.baseZ)
+            out.p2(slot); out.p2_alt3(x + ents.baseX)
+        }
         login.flushOut()
     }
 
@@ -2141,20 +2169,24 @@ class GameLoop(
 
         val login = session?.login ?: return false
         val out = login.beginOut(opcode)
-        when (opcode) {
-            ClientProt.OPLOC1 -> {
+        when {
+            session?.legacy == true && opcode != ClientProt.OPLOCT -> {
+                // 289: x, z, loc plain for every OPLOCn
+                out.p2(x + ents.baseX); out.p2(z + ents.baseZ); out.p2(locId)
+            }
+            opcode == ClientProt.OPLOC1 -> {
                 out.p2_alt2(x + ents.baseX); out.p2_alt1(z + ents.baseZ); out.p2_alt1(locId)
             }
-            ClientProt.OPLOC2 -> {
+            opcode == ClientProt.OPLOC2 -> {
                 out.p2(locId); out.p2(x + ents.baseX); out.p2_alt2(z + ents.baseZ)
             }
-            ClientProt.OPLOC3 -> {
+            opcode == ClientProt.OPLOC3 -> {
                 out.p2_alt2(z + ents.baseZ); out.p2_alt1(locId); out.p2_alt3(x + ents.baseX)
             }
-            ClientProt.OPLOC4 -> {
+            opcode == ClientProt.OPLOC4 -> {
                 out.p2(x + ents.baseX); out.p2_alt1(z + ents.baseZ); out.p2(locId)
             }
-            ClientProt.OPLOCT -> {
+            opcode == ClientProt.OPLOCT -> {
                 // TS interactWithLoc else-branch + the TGT_LOC com suffix
                 out.p2(x + ents.baseX); out.p2(z + ents.baseZ); out.p2(locId); out.p2(tgtComId)
             }
@@ -2205,6 +2237,22 @@ class GameLoop(
 
         val out = login.beginOut(packet)
         out.p1(bufferSize + bufferSize + 3)
+        if (session?.legacy == true) {
+            // 289 fork MoveClickDecoder: ctrl byte FIRST, then plain x, z;
+            // waypoints plain signed dx, dz
+            out.p1(0) // ctrl-hold modifier
+            out.p2(startX + ents.baseX)
+            out.p2(startZ + ents.baseZ)
+            var i = 1
+            while (i < bufferSize) {
+                idx--
+                out.p1(walker.resultX[idx] - startX)
+                out.p1(walker.resultZ[idx] - startZ)
+                i++
+            }
+            login.flushOut()
+            return true
+        }
         out.p2_alt3(startX + ents.baseX)
         out.p1(0) // ctrl-hold modifier (phase 5 input)
         out.p2_alt3(startZ + ents.baseZ)

@@ -1087,7 +1087,11 @@ class GameEngine : ViewModel() {
     val cache = rs.lostcity.client377.game.cache.CachePipeline()
 
     fun runCacheCheck(baseUrl: String, cacheDir: java.io.File) {
-        cache.run(scope, httpClient, baseUrl, cacheDir)
+        // host-scoped like GameLoop.cacheRoot, so the check validates the
+        // files this world actually reads (v0.31.29)
+        val host = baseUrl.substringAfter("://")
+        val scoped = cacheDir.resolve(host.replace(':', '_').replace(Regex("[^A-Za-z0-9._-]"), "_"))
+        cache.run(scope, httpClient, baseUrl, scoped)
     }
 
     private var renderThread: RenderThread? = null

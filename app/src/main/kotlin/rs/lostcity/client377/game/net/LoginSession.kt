@@ -1,5 +1,7 @@
 package rs.lostcity.client377.game.net
 
+import rs.lostcity.client377.game.constants.Legacy289
+
 import java.math.BigInteger
 import rs.lostcity.client377.game.constants.ServerProt
 import rs.lostcity.client377.game.constants.ServerZoneProt
@@ -64,6 +66,8 @@ class LoginSession private constructor(
     val randomIn: Isaac,
     val staffmodlevel: Int,
     val mouseTracked: Boolean,
+    /** Negotiated fork revision: 289 opcode tables + no ISAAC (v0.31.29). */
+    val legacy: Boolean,
 ) {
 
     companion object {
@@ -194,6 +198,10 @@ class LoginSession private constructor(
                 }
                 loginout.pdata(out.data, 0, out.pos)
 
+                // 2004-lineage forks DO run ISAAC: opcode-only masking driven
+                // by the client-supplied seed (+50 for the inbound direction,
+                // World.ts processLogin `prot.id + encryptor.nextInt()`);
+                // only the opcode NUMBERS differ at rev 289 (Legacy289).
                 out.random = Isaac(seed)
                 for (i in 0 until 4) {
                     seed[i] += 50
@@ -213,7 +221,11 @@ class LoginSession private constructor(
                         staff = stream.readByte()
                         mouse = stream.readByte() == 1
                     }
-                    return LoginResult.Success(LoginSession(stream, out, randomIn, staff, mouse), staff, mouse)
+                    return LoginResult.Success(
+                        LoginSession(stream, out, randomIn, staff, mouse, clientVersion == LEGACY_REVISION),
+                        staff,
+                        mouse,
+                    )
                 }
             }
             return LoginResult.Rejected(response)
@@ -228,12 +240,12 @@ class LoginSession private constructor(
     fun nextMessage(): Pair<Int, Packet> {
         var ptype = stream.readByte()
         ptype = (ptype - randomIn.nextInt) and 0xff
-        var psize = ServerProt.SIZES[ptype]
+        var psize = if (legacy) Legacy289.LEGACY_SIZES[ptype] else ServerProt.SIZES[ptype]
         if (psize == 0) {
             // TS `ServerProtSizes` also carries the zone prots (the engine can
             // send OBJ_* top-level, TS lines 7484-7501); codegen keeps those
             // in a separate table, so fall back to it.
-            psize = ServerZoneProt.SIZES[ptype]
+            psize = if (legacy) Legacy289.LEGACY_ZONE_SIZES[ptype] else ServerZoneProt.SIZES[ptype]
         }
 
         if (psize == -1) {
@@ -246,6 +258,12 @@ class LoginSession private constructor(
 
         val payload = ByteArray(psize)
         stream.readBytes(payload, 0, psize)
+        if (legacy) {
+            // fork numbers -> canonical 377 opcode (zone prots can arrive
+            // top-level too); -1 = fork packet we do not speak, dropped
+            val op = Legacy289.canon(ptype)
+            return (if (op >= 0) op else Legacy289.zoneCanon(ptype)) to Packet(payload)
+        }
         return ptype to Packet(payload)
     }
 
@@ -261,16 +279,20 @@ class LoginSession private constructor(
      */
     private val outLock = java.util.concurrent.locks.ReentrantLock()
 
+    private var outDropped = false // fork has no such packet; guarded by outLock
+
     fun beginOut(opcode: Int): Packet {
         outLock.lock()
+        val wire = if (legacy) Legacy289.outbound(opcode) else opcode
+        outDropped = wire < 0
         out.pos = 0
-        out.p1Enc(opcode)
+        if (!outDropped) out.p1Enc(wire)
         return out
     }
 
     fun flushOut() {
         try {
-            stream.write(out.data, out.pos)
+            if (!outDropped) stream.write(out.data, out.pos)
         } finally {
             if (outLock.isHeldByCurrentThread) outLock.unlock()
         }

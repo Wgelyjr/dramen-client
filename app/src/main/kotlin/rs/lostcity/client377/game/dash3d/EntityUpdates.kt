@@ -14,6 +14,13 @@ import rs.lostcity.client377.game.wordfilter.WordPack
 import kotlin.math.atan2
 
 /**
+ * Shared "wire is the 289 fork protocol" flag. Set once by the game loop
+ * from the session's negotiated revision; read by entity decoders and by
+ * [ClientPlayer.setAppearance] (the appearance blob layout differs).
+ */
+var legacyEntityWire: Boolean = false
+
+/**
  * Live entity state + decoding (port of the `Client.ts` entity pipeline):
  * `NPC_INFO`/`PLAYER_INFO` bit streams ([getNpcPos]/[getPlayerPos]), the
  * per-cycle movement/turning/animation tick (`moveEntity` family), and the
@@ -75,6 +82,15 @@ class EntityUpdates(
     /** TS `Client.mapBuildBaseX/Z` — tile origin of the built zone. */
     var baseX: Int = 0
     var baseZ: Int = 0
+
+    /**
+     * 289 fork protocol: entity/zone field order and bit variants follow the
+     * 289 wire. Lives package-side ([legacyEntityWire]) so ClientPlayer sees
+     * the same flag; this is a read-through for the decode sites.
+     */
+    var legacy: Boolean
+        get() = legacyEntityWire
+        set(value) { legacyEntityWire = value }
 
     /** TS `Client.playerOp`/`playerOpPriority` (SET_PLAYER_OP driven). */
     val playerOps = arrayOfNulls<String>(5)
@@ -234,6 +250,39 @@ class EntityUpdates(
             npcIds[npcCount++] = index
 
             // 377 add order: nid(14), extend-flag(1), z(5), x(5), jump(1), ntype(13)
+            // 289 add order: nid(14), ntype(11), x(5), z(5), jump(1), extend(1)
+            if (legacy) {
+                if (npc != null) {
+                    npc.cycle = loopCycle
+                    npc.type = NpcType.list(buf.gBit(11))
+                    npc.size = npc.type!!.size
+                    npc.turnspeed = npc.type!!.turnspeed
+                    npc.walkanim = npc.type!!.walkanim
+                    npc.walkanim_b = npc.type!!.walkanimB
+                    npc.walkanim_l = npc.type!!.walkanimR
+                    npc.walkanim_r = npc.type!!.walkanimL
+                    npc.readyanim = npc.type!!.readyanim
+                } else {
+                    buf.gBit(11)
+                }
+
+                var dxL = buf.gBit(5)
+                if (dxL > 15) {
+                    dxL -= 32
+                }
+                var dzL = buf.gBit(5)
+                if (dzL > 15) {
+                    dzL -= 32
+                }
+                val jumpL = buf.gBit(1)
+                val extendedL = buf.gBit(1)
+
+                npc!!.teleport(jumpL == 1, localPlayer.routeX[0] + dxL, localPlayer.routeZ[0] + dzL)
+                if (extendedL == 1) {
+                    entityUpdateIds[entityUpdateCount++] = index
+                }
+                continue
+            }
             val extendedInfo = buf.gBit(1)
 
             var dz = buf.gBit(5)
@@ -278,6 +327,14 @@ class EntityUpdates(
             val npc = npc[id] ?: error("npc update for absent npc $id")
 
             val mask = buf.g1()
+
+            if (legacy) {
+                // 289 fork npc blocks (2004): DAMAGE2 0x1, ANIM 0x2,
+                // FACE_ENTITY 0x4, SAY 0x8, DAMAGE 0x10, CHANGE_TYPE 0x20,
+                // SPOT_ANIM 0x40, FACE_COORD 0x80 — plain fields.
+                getNpcPosExtended289(npc, mask, buf)
+                continue
+            }
 
             // 377 block order (engine NpcInfoEncoder.writeBlocks)
             if (mask and NpcUpdate.CHANGETYPE != 0) {
@@ -359,6 +416,85 @@ class EntityUpdates(
                 npc.health = buf.g1()
                 npc.totalHealth = buf.g1_alt2()
             }
+        }
+    }
+
+    /** 289 fork npc update blocks in wire order, plain fields throughout. */
+    private fun getNpcPosExtended289(npc: ClientNpc, mask: Int, buf: Packet) {
+        if (mask and 0x1 != 0) { // DAMAGE2
+            val damage = buf.g1()
+            val damageType = buf.g1()
+            npc.addHitmark(loopCycle, damageType, damage)
+            npc.combatCycle = loopCycle + 300
+            npc.health = buf.g1()
+            npc.totalHealth = buf.g1()
+        }
+
+        if (mask and 0x2 != 0) { // ANIM
+            var anim = buf.g2()
+            if (anim == 65535) {
+                anim = -1
+            }
+            if (anim == npc.primaryAnim) {
+                npc.primaryAnimLoop = 0
+            }
+            val delay = buf.g1()
+            npc.primaryAnim = applyAnim(npc, anim, delay, npc.primaryAnim)
+        }
+
+        if (mask and 0x4 != 0) { // FACE_ENTITY
+            npc.faceEntity = buf.g2()
+            if (npc.faceEntity == 65535) {
+                npc.faceEntity = -1
+            }
+        }
+
+        if (mask and 0x8 != 0) { // SAY
+            npc.chatMessage = buf.gjstr()
+            npc.chatTimer = 100
+        }
+
+        if (mask and 0x10 != 0) { // DAMAGE
+            val damage = buf.g1()
+            val damageType = buf.g1()
+            npc.addHitmark(loopCycle, damageType, damage)
+            npc.combatCycle = loopCycle + 300
+            npc.health = buf.g1()
+            npc.totalHealth = buf.g1()
+        }
+
+        if (mask and 0x20 != 0) { // CHANGE_TYPE
+            npc.type = NpcType.list(buf.g2())
+            npc.size = npc.type!!.size
+            npc.turnspeed = npc.type!!.turnspeed
+            npc.walkanim = npc.type!!.walkanim
+            npc.walkanim_b = npc.type!!.walkanimB
+            npc.walkanim_l = npc.type!!.walkanimR
+            npc.walkanim_r = npc.type!!.walkanimL
+            npc.readyanim = npc.type!!.readyanim
+        }
+
+        if (mask and 0x40 != 0) { // SPOT_ANIM
+            npc.spotanimId = buf.g2()
+            val info = buf.g4()
+
+            npc.spotanimHeight = info shr 16
+            npc.spotanimLastCycle = loopCycle + (info and 0xffff)
+            npc.spotanimFrame = 0
+            npc.spotanimCycle = 0
+
+            if (npc.spotanimLastCycle > loopCycle) {
+                npc.spotanimFrame = -1
+            }
+
+            if (npc.spotanimId == 65535) {
+                npc.spotanimId = -1
+            }
+        }
+
+        if (mask and 0x80 != 0) { // FACE_COORD
+            npc.faceSquareX = buf.g2()
+            npc.faceSquareZ = buf.g2()
         }
     }
 
@@ -444,8 +580,34 @@ class EntityUpdates(
                     entityUpdateIds[entityUpdateCount++] = LOCAL_PLAYER_INDEX
                 }
             } else if (op == 3) {
-                // 377 teleport bit order: jump(1), y(2), z(7), x(7)
-                val jump = buf.gBit(1)
+                // 377 teleport bit order: jump(1), y(2), z(7), x(7);
+                // 289 fork order: y(2), x(7), z(7), jump(1)
+                var jump = 0
+                if (legacy) {
+                    minusedlevel = buf.gBit(2)
+                    val lx = buf.gBit(7)
+                    val lz = buf.gBit(7)
+                    jump = buf.gBit(1)
+                    run {
+                        val sX = if (lx > 63) lx - 128 else lx
+                        val sZ = if (lz > 63) lz - 128 else lz
+                        android.util.Log.i(
+                            "LC377TP",
+                            "TELEPORT jump=$jump base=$baseX,$baseZ " +
+                                "abs=${baseX + sX},${baseZ + sZ} " +
+                                "was=${baseX + localPlayer.routeX[0]},${baseZ + localPlayer.routeZ[0]} " +
+                                "cycle=$loopCycle (289)",
+                        )
+                    }
+                    localPlayer.teleport(jump == 1, lx, lz)
+
+                    val extendedInfo = buf.gBit(1)
+                    if (extendedInfo == 1) {
+                        entityUpdateIds[entityUpdateCount++] = LOCAL_PLAYER_INDEX
+                    }
+                    return
+                }
+                jump = buf.gBit(1)
                 minusedlevel = buf.gBit(2)
                 val localZ = buf.gBit(7)
                 val localX = buf.gBit(7)
@@ -583,11 +745,149 @@ class EntityUpdates(
             val player = players[index] ?: error("player update for absent player $index")
 
             var mask = buf.g1()
+            if (legacy) {
+                // 289 fork: BIG flag is 0x80, then the high mask byte (ip2)
+                if (mask and 0x80 != 0) {
+                    mask += buf.g1() shl 8
+                }
+                getPlayerPosDecodeExtended289(player, index, mask, buf)
+                continue
+            }
             if (mask and PlayerUpdate.BIG_UPDATE != 0) {
                 mask += buf.g1() shl 8
             }
 
             getPlayerPosDecodeExtended(player, index, mask, buf)
+        }
+    }
+
+    /**
+     * 289 fork update-block decode. Bit values (2004): APPEARANCE 0x1,
+     * ANIM 0x2, FACE_ENTITY 0x4, SAY 0x8, DAMAGE 0x10, FACE_COORD 0x20,
+     * CHAT 0x40, BIG 0x80, SPOT_ANIM 0x100, EXACT_MOVE 0x200, DAMAGE2 0x400;
+     * block order APPEAR, ANIM, FACE_ENT, SAY, DAMAGE, FACE_COORD, CHAT,
+     * SPOT, EXACT, DAMAGE2 — every field on the wire is plain-encoded.
+     */
+    private fun getPlayerPosDecodeExtended289(player: ClientPlayer, index: Int, mask: Int, buf: Packet) {
+        if (mask and 0x1 != 0) { // APPEARANCE
+            val length = buf.g1()
+            val data = ByteArray(length)
+            buf.gdataInto(data, 0, length)
+            val appearance = Packet(data)
+            playerAppearanceBuffer[index] = appearance
+            player.setAppearance(appearance)
+        }
+
+        if (mask and 0x2 != 0) { // ANIM
+            var seqId = buf.g2()
+            if (seqId == 65535) {
+                seqId = -1
+            }
+            if (seqId == player.primaryAnim) {
+                player.primaryAnimLoop = 0
+            }
+            val delay = buf.g1()
+            player.primaryAnim = applyAnim(player, seqId, delay, player.primaryAnim)
+        }
+
+        if (mask and 0x4 != 0) { // FACE_ENTITY
+            player.faceEntity = buf.g2()
+            if (player.faceEntity == 65535) {
+                player.faceEntity = -1
+            }
+        }
+
+        if (mask and 0x8 != 0) { // SAY
+            player.chatMessage = buf.gjstr()
+
+            if (player.chatMessage!!.startsWith("~")) {
+                player.chatMessage = player.chatMessage!!.substring(1)
+                addChat(2, player.chatMessage!!, player.name)
+            } else if (player === localPlayer) {
+                addChat(2, player.chatMessage!!, player.name)
+            }
+
+            player.chatColour = 0
+            player.chatEffect = 0
+            player.chatTimer = 150
+        }
+
+        if (mask and 0x10 != 0) { // DAMAGE
+            val damage = buf.g1()
+            val damageType = buf.g1()
+            player.addHitmark(loopCycle, damageType, damage)
+            player.combatCycle = loopCycle + 400
+            player.health = buf.g1()
+            player.totalHealth = buf.g1()
+        }
+
+        if (mask and 0x20 != 0) { // FACE_COORD
+            player.faceSquareX = buf.g2()
+            player.faceSquareZ = buf.g2()
+        }
+
+        if (mask and 0x40 != 0) { // CHAT — 289: (colour<<8|effect) g2, type g1, len g1
+            val colourEffect = buf.g2()
+            val type = buf.g1()
+            val length = buf.g1()
+            val start = buf.pos
+
+            if (player.name != null && player.ready) {
+                try {
+                    val data = ByteArray(length)
+                    buf.gdataInto(data, 0, length)
+                    val uncompressed = WordPack.unpack(Packet(data), length)
+                    val filtered = runCatching { WordFilter.filter(uncompressed) }.getOrDefault(uncompressed)
+                    player.chatMessage = filtered
+                    player.chatColour = colourEffect shr 8
+                    player.chatEffect = colourEffect and 0xff
+                    player.chatTimer = 150
+                    addChat(if (type in 1..3) 1 else 2, filtered, player.name)
+                } catch (_: Exception) {
+                    // malformed chat is dropped; the pos reset below keeps sync
+                }
+            }
+
+            buf.pos = start + length
+        }
+
+        if (mask and 0x100 != 0) { // SPOT_ANIM
+            player.spotanimId = buf.g2()
+            val heightDelay = buf.g4()
+
+            player.spotanimHeight = heightDelay shr 16
+            player.spotanimLastCycle = loopCycle + (heightDelay and 0xffff)
+            player.spotanimFrame = 0
+            player.spotanimCycle = 0
+
+            if (player.spotanimLastCycle > loopCycle) {
+                player.spotanimFrame = -1
+            }
+
+            if (player.spotanimId == 65535) {
+                player.spotanimId = -1
+            }
+        }
+
+        if (mask and 0x200 != 0) { // EXACT_MOVE — 289 sends END cycle before START cycle
+            player.exactStartX = buf.g1()
+            player.exactStartZ = buf.g1()
+            player.exactEndX = buf.g1()
+            player.exactEndZ = buf.g1()
+            player.exactMoveEnd = buf.g2() + loopCycle
+            player.exactMoveStart = buf.g2() + loopCycle
+            player.exactMoveFacing = buf.g1()
+
+            player.abortRoute()
+        }
+
+        if (mask and 0x400 != 0) { // DAMAGE2 (289: same 4-plain layout)
+            val damage = buf.g1()
+            val damageType = buf.g1()
+            player.addHitmark(loopCycle, damageType, damage)
+            player.combatCycle = loopCycle + 400
+            player.health = buf.g1()
+            player.totalHealth = buf.g1()
         }
     }
 
@@ -1186,9 +1486,20 @@ class EntityUpdates(
     fun zonePacket(dat: Packet, opcode: Int) {
         when (opcode) {
             ServerZoneProt.OBJ_ADD -> {
-                val type = dat.g2()
-                val pos = dat.g1_alt2()
-                val count = dat.g2_alt2()
+                // 377: p2(type), p1_alt2(pos), p2_alt2(count)
+                val type: Int
+                val pos: Int
+                val count: Int
+                if (legacy) {
+                    // 289: p1(pos), p2(type), p2(count)
+                    pos = dat.g1()
+                    type = dat.g2()
+                    count = dat.g2()
+                } else {
+                    type = dat.g2()
+                    pos = dat.g1_alt2()
+                    count = dat.g2_alt2()
+                }
                 val x = zoneUpdateX + ((pos shr 4) and 0x7)
                 val z = zoneUpdateZ + (pos and 0x7)
                 if (x >= 0 && z >= 0 && x < BuildArea.SIZE && z < BuildArea.SIZE) {
@@ -1200,8 +1511,17 @@ class EntityUpdates(
             }
 
             ServerZoneProt.OBJ_DEL -> {
-                val type = dat.g2_alt2()
-                val pos = dat.g1_alt1()
+                // 377: p2_alt2(type), p1_alt1(pos)
+                val type: Int
+                val pos: Int
+                if (legacy) {
+                    // 289: p1(pos), p2(type)
+                    pos = dat.g1()
+                    type = dat.g2()
+                } else {
+                    type = dat.g2_alt2()
+                    pos = dat.g1_alt1()
+                }
                 val x = zoneUpdateX + ((pos shr 4) and 0x7)
                 val z = zoneUpdateZ + (pos and 0x7)
                 if (x >= 0 && z >= 0 && x < BuildArea.SIZE && z < BuildArea.SIZE) {
@@ -1243,12 +1563,25 @@ class EntityUpdates(
             }
 
             ServerZoneProt.OBJ_REVEAL -> {
-                val pos = dat.g1_alt1()
+                // 377: p1_alt1(pos), p2_alt3(count), p2_alt2(id), p2_alt2(pid)
+                val pos: Int
+                val count: Int
+                val id: Int
+                val pid: Int
+                if (legacy) {
+                    // 289: p1(pos), p2(id), p2(count), p2(pid)
+                    pos = dat.g1()
+                    id = dat.g2()
+                    count = dat.g2()
+                    pid = dat.g2()
+                } else {
+                    pos = dat.g1_alt1()
+                    count = dat.g2_alt3()
+                    id = dat.g2_alt2()
+                    pid = dat.g2_alt2()
+                }
                 val x = zoneUpdateX + ((pos shr 4) and 0x7)
                 val z = zoneUpdateZ + (pos and 0x7)
-                val count = dat.g2_alt3()
-                val id = dat.g2_alt2()
-                val pid = dat.g2_alt2()
                 // TS: `pid !== this.selfSlot` — a player's own drop lands via
                 // OBJ_ADD, so the reveal is skipped for the local player.
                 if (x >= 0 && z >= 0 && x < BuildArea.SIZE && z < BuildArea.SIZE && pid != selfSlot) {
@@ -1260,9 +1593,20 @@ class EntityUpdates(
             }
 
             ServerZoneProt.LOC_ADD_CHANGE -> {
-                val info = dat.g1_alt2()
-                val id = dat.g2_alt3()
-                val pos = dat.g1_alt1()
+                // 377: p1_alt2(info), p2_alt3(id), p1_alt1(pos)
+                val info: Int
+                val id: Int
+                val pos: Int
+                if (legacy) {
+                    // 289: p1(pos), p1(info), p2(id)
+                    pos = dat.g1()
+                    info = dat.g1()
+                    id = dat.g2()
+                } else {
+                    info = dat.g1_alt2()
+                    id = dat.g2_alt3()
+                    pos = dat.g1_alt1()
+                }
                 val x = zoneUpdateX + ((pos shr 4) and 0x7)
                 val z = zoneUpdateZ + (pos and 0x7)
 
@@ -1276,8 +1620,9 @@ class EntityUpdates(
             }
 
             ServerZoneProt.LOC_DEL -> {
-                val pos = dat.g1_alt3()
-                val info = dat.g1_alt3()
+                // 377: p1_alt3(pos), p1_alt3(info); 289: p1, p1
+                val pos = if (legacy) dat.g1() else dat.g1_alt3()
+                val info = if (legacy) dat.g1() else dat.g1_alt3()
                 val x = zoneUpdateX + ((pos shr 4) and 0x7)
                 val z = zoneUpdateZ + (pos and 0x7)
 
@@ -1291,9 +1636,20 @@ class EntityUpdates(
             }
 
             ServerZoneProt.LOC_ANIM -> {
-                val seq = dat.g2()
-                val info = dat.g1_alt1()
-                val pos = dat.g1()
+                // 377: p2(seq), p1_alt1(info), p1(pos)
+                val seq: Int
+                val info: Int
+                val pos: Int
+                if (legacy) {
+                    // 289: p1(pos), p1(info), p2(seq)
+                    pos = dat.g1()
+                    info = dat.g1()
+                    seq = dat.g2()
+                } else {
+                    seq = dat.g2()
+                    info = dat.g1_alt1()
+                    pos = dat.g1()
+                }
                 val x = zoneUpdateX + ((pos shr 4) and 0x7)
                 val z = zoneUpdateZ + (pos and 0x7)
 

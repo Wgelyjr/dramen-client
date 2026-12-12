@@ -41,9 +41,27 @@ object WorldProbe {
         val s = raw.trim().lowercase()
         if (s.startsWith("wss://") || s.startsWith("https://")) return true
         // plain host forms: 443 means TLS (the only port a public engine
-        // proxy terminates ws on besides an explicit scheme)
-        return authorityPort(s) == 443
+        // proxy terminates ws on besides an explicit scheme), and a bare
+        // PUBLIC domain name defaults to the TLS entry (v0.31.29 —
+        // "rs.elyworks.net" typed plain should just work; LAN IPs and
+        // dot-less hostnames keep the plain 8888 default)
+        if (authorityPort(s) == 443) return true
+        return !hasExplicitPort(s) && isPublicName(stripScheme(s).substringBefore('/').substringBefore(':'))
     }
+
+    private fun stripScheme(s: String) = s
+        .removePrefix("http://").removePrefix("https://")
+        .removePrefix("ws://").removePrefix("wss://")
+
+    private fun hasExplicitPort(s: String): Boolean =
+        stripScheme(s).substringBefore('/').substringBefore('#')
+            .substringAfter(':', "").trim().isNotEmpty()
+
+    /** Public DNS name (has dots; LAN conveniences opt out explicitly). */
+    private fun isPublicName(host: String): Boolean =
+        host.isNotEmpty() && host.contains('.') &&
+            !host.endsWith(".local") && !host.endsWith(".lan") &&
+            !host.endsWith(".internal") && !host.matches(Regex("""\d+(\.\d+){3}"""))
 
     private fun authorityPort(s: String): Int? =
         s.removePrefix("http://").removePrefix("https://")
@@ -54,14 +72,12 @@ object WorldProbe {
     /** "host", "host:port", or a full URL → (host, port). A `wss/https` scheme
      * without an explicit port means 443. */
     fun normalizeServer(raw: String, defaultPort: Int = DEFAULT_PORT): Pair<String, Int> {
-        var s = raw.trim()
-        val secure = s.startsWith("wss://", true) || s.startsWith("https://", true)
-        s = s.removePrefix("http://").removePrefix("https://")
-            .removePrefix("ws://").removePrefix("wss://")
-        s = s.substringBefore('/').substringBefore('#')
-        val host = s.substringBefore(':').trim()
-        val port = s.substringAfter(':', "").trim().toIntOrNull()
-            ?: if (secure) TLS_PORT else defaultPort
+        val s = raw.trim()
+        val secure = secure(s)
+        val bare = stripScheme(s).substringBefore('/').substringBefore('#')
+        val host = bare.substringBefore(':').trim()
+        val explicit = bare.substringAfter(':', "").trim().toIntOrNull()
+        val port = explicit ?: if (secure) TLS_PORT else defaultPort
         return host to port
     }
 

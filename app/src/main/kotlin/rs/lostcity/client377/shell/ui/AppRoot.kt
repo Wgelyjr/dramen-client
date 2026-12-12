@@ -239,7 +239,7 @@ private fun FirstRunScreen(initial: String, onSave: (String) -> Unit, canCancel:
             modifier = Modifier.fillMaxWidth(),
         )
         Text(
-            "On the same network as the world server. Default port ${WorldProbe.DEFAULT_PORT}.",
+            "LAN host defaults to port ${WorldProbe.DEFAULT_PORT} (ws); a public domain defaults to 443 (wss). Or type a full wss://host.",
             color = LostTextDim,
             fontSize = 12.sp,
             modifier = Modifier.padding(top = 6.dp, bottom = 18.dp),

@@ -84,7 +84,9 @@ class InterfaceState(
 
     /** Chat colour-effects flag (clientcode 6). */
     var chatEffects = 0
-        private set
+
+    /** 289 fork protocol: packet field order/variants follow the 289 wire. */
+    var legacy: Boolean = false
 
     // === interface slots (TS mainModalId, activeIcon, ...) ===============
     var mainModalId = -1
@@ -220,7 +222,8 @@ class InterfaceState(
             ServerProt.TUT_OPEN -> {
                 // 377: p2_alt1(component) — tutorial overlay root (TUT_OPEN
                 // from start_tutorial; 65535/-1 closes it, TS 6557/1933)
-                var comId = pkt.g2_alt1()
+                // 289: p2(component)
+                var comId = if (legacy) pkt.g2() else pkt.g2_alt1()
                 if (comId == 65535) {
                     comId = -1
                 }
@@ -237,8 +240,9 @@ class InterfaceState(
                 resumedPauseButton = false
             }
             ServerProt.IF_OPENMAIN_SIDE -> {
-                val mainComId = pkt.g2_alt2()
-                val sideComId = pkt.g2_alt3()
+                // 289: p2(main), p2(side)
+                val mainComId = if (legacy) pkt.g2() else pkt.g2_alt2()
+                val sideComId = if (legacy) pkt.g2() else pkt.g2_alt3()
                 android.util.Log.i("LC377DBG", "if OPENMAIN_SIDE main=$mainComId side=$sideComId")
                 chatModalId = -1
                 dialogInputOpen = false
@@ -255,7 +259,8 @@ class InterfaceState(
                 resumedPauseButton = false
             }
             ServerProt.IF_OPENMAIN -> {
-                val comId = pkt.g2_alt3()
+                // 289: p2(component)
+                val comId = if (legacy) pkt.g2() else pkt.g2_alt3()
                 android.util.Log.i("LC377DBG", "if OPENMAIN $comId")
                 ifAnimReset(comId)
                 sideModalId = -1
@@ -265,7 +270,8 @@ class InterfaceState(
                 resumedPauseButton = false
             }
             ServerProt.IF_OPENSIDE -> {
-                val comId = pkt.g2_alt3()
+                // 289: p2(component)
+                val comId = if (legacy) pkt.g2() else pkt.g2_alt3()
                 android.util.Log.i("LC377DBG", "if OPENSIDE $comId")
                 ifAnimReset(comId)
                 chatModalId = -1
@@ -291,8 +297,16 @@ class InterfaceState(
             }
             ServerProt.IF_SETTAB -> {
                 // 377: p1_alt3(tab), p2_alt2(comId); 65535 -> none
-                val icon = pkt.g1_alt3()
-                var comId = pkt.g2_alt2()
+                // 289: p2(comId), p1(tab)
+                val icon: Int
+                var comId: Int
+                if (legacy) {
+                    comId = pkt.g2()
+                    icon = pkt.g1()
+                } else {
+                    icon = pkt.g1_alt3()
+                    comId = pkt.g2_alt2()
+                }
                 if (comId == 65535) {
                     comId = -1
                 }
@@ -300,26 +314,42 @@ class InterfaceState(
                     sideIcon[icon] = comId
                 }
             }
-            ServerProt.IF_SETTAB_ACTIVE -> activeIcon = pkt.g1_alt2()
+            ServerProt.IF_SETTAB_ACTIVE -> // 289: p1(tab)
+                activeIcon = if (legacy) pkt.g1() else pkt.g1_alt2()
             ServerProt.IF_SETCOLOUR -> {
                 val com = IfType.list[pkt.g2()] ?: return true
-                val colour = pkt.g2_alt2()
+                // 289: p2(colour)
+                val colour = if (legacy) pkt.g2() else pkt.g2_alt2()
                 val r = (colour shr 10) and 0x1f
                 val g = (colour shr 5) and 0x1f
                 val b = colour and 0x1f
                 com.colour = (r shl 19) + (g shl 11) + (b shl 3)
             }
             ServerProt.IF_SETHIDE -> {
-                // 377: pbool first, then com
-                val hide = pkt.g1() == 1
-                val com = IfType.list[pkt.g2()] ?: return true
-                com.hide = hide
+                // 377: pbool first, then com; 289: p2(com), pbool(hidden)
+                if (legacy) {
+                    val com = IfType.list[pkt.g2()] ?: return true
+                    com.hide = pkt.g1() == 1
+                } else {
+                    val hide = pkt.g1() == 1
+                    val com = IfType.list[pkt.g2()] ?: return true
+                    com.hide = hide
+                }
             }
             ServerProt.IF_SETOBJECT -> {
-                // 377: p2(zoom), p2_alt1(obj), p2_alt3(com)
-                val zoom = pkt.g2()
-                val objId = pkt.g2_alt1()
-                val com = IfType.list[pkt.g2_alt3()] ?: return true
+                // 377: p2(zoom), p2_alt1(obj), p2_alt3(com); 289: p2(com), p2(obj), p2(scale)
+                val com: IfType
+                val objId: Int
+                val zoom: Int
+                if (legacy) {
+                    com = IfType.list[pkt.g2()] ?: return true
+                    objId = pkt.g2()
+                    zoom = pkt.g2()
+                } else {
+                    zoom = pkt.g2()
+                    objId = pkt.g2_alt1()
+                    com = IfType.list[pkt.g2_alt3()] ?: return true
+                }
                 if (objId != 65535) {
                     val type = ObjType.list(objId)
                     com.model1Type = 4
@@ -332,15 +362,23 @@ class InterfaceState(
                 }
             }
             ServerProt.IF_SETMODEL -> {
-                // 377: p2_alt3(model), p2_alt3(com)
-                val modelId = pkt.g2_alt3()
-                val com = IfType.list[pkt.g2_alt3()] ?: return true
+                // 377: p2_alt3(model), p2_alt3(com); 289: p2(com), p2(model)
+                val modelId: Int
+                val com: IfType
+                if (legacy) {
+                    com = IfType.list[pkt.g2()] ?: return true
+                    modelId = pkt.g2()
+                } else {
+                    modelId = pkt.g2_alt3()
+                    com = IfType.list[pkt.g2_alt3()] ?: return true
+                }
                 com.model1Type = 1
                 com.model1Id = modelId
             }
             ServerProt.IF_SETANIM -> {
-                val com = IfType.list[pkt.g2_alt3()] ?: return true
-                val seqId = pkt.g2b_alt2()
+                // 289: p2(com), p2(seq)
+                val com = IfType.list[if (legacy) pkt.g2() else pkt.g2_alt3()] ?: return true
+                val seqId = if (legacy) pkt.g2() else pkt.g2b_alt2()
                 com.modelAnim = seqId
                 if (seqId == -1) {
                     com.animFrame = 0
@@ -348,7 +386,8 @@ class InterfaceState(
                 }
             }
             ServerProt.IF_SETPLAYERHEAD -> {
-                val com = IfType.list[pkt.g2_alt3()] ?: return true
+                // 289: p2(component)
+                val com = IfType.list[if (legacy) pkt.g2() else pkt.g2_alt3()] ?: return true
                 val lp = entities?.localPlayer
                 if (lp != null) {
                     com.model1Type = 3
@@ -358,27 +397,45 @@ class InterfaceState(
                 }
             }
             ServerProt.IF_SETTEXT -> {
-                val com = IfType.list[pkt.g2_alt3()] ?: return true
+                // 289: p2(component), pjstr(text)
+                val com = IfType.list[if (legacy) pkt.g2() else pkt.g2_alt3()] ?: return true
                 com.text = pkt.gjstr()
             }
             ServerProt.IF_SETNPCHEAD -> {
-                // 377: p2_alt2(npc), p2_alt1(com)
-                val npcId = pkt.g2_alt2()
-                val com = IfType.list[pkt.g2_alt1()] ?: return true
+                // 377: p2_alt2(npc), p2_alt1(com); 289: p2(com), p2(npc)
+                val npcId: Int
+                val com: IfType
+                if (legacy) {
+                    com = IfType.list[pkt.g2()] ?: return true
+                    npcId = pkt.g2()
+                } else {
+                    npcId = pkt.g2_alt2()
+                    com = IfType.list[pkt.g2_alt1()] ?: return true
+                }
                 com.model1Type = 2
                 com.model1Id = npcId
             }
             ServerProt.IF_SETPOSITION -> {
-                // 377: p2_alt1(y), p2_alt1(x), p2(com)
-                val y = pkt.g2b_alt1()
-                val x = pkt.g2b_alt1()
-                val com = IfType.list[pkt.g2()] ?: return true
+                // 377: p2_alt1(y), p2_alt1(x), p2(com); 289: p2(com), p2(x), p2(y)
+                val x: Int
+                val y: Int
+                val com: IfType
+                if (legacy) {
+                    com = IfType.list[pkt.g2()] ?: return true
+                    x = pkt.g2()
+                    y = pkt.g2()
+                } else {
+                    y = pkt.g2b_alt1()
+                    x = pkt.g2b_alt1()
+                    com = IfType.list[pkt.g2()] ?: return true
+                }
                 com.x = x
                 com.y = y
             }
             ServerProt.IF_SETSCROLLPOS -> {
                 val com = IfType.list[pkt.g2()] ?: return true
-                var pos = pkt.g2_alt3()
+                // 289: p2(y)
+                var pos = if (legacy) pkt.g2() else pkt.g2_alt3()
                 if (com.type == rs.lostcity.client377.game.config.ComponentType.TYPE_LAYER) {
                     if (pos < 0) {
                         pos = 0
@@ -406,12 +463,22 @@ class InterfaceState(
                 val size = pkt.g2()
                 for (i in 0 until size) {
                     // 377: p2_alt3(id+1), p1_alt2(count), 255 -> p4_alt1
-                    invType[i] = pkt.g2_alt3()
-                    var count = pkt.g1_alt2()
-                    if (count == 255) {
-                        count = pkt.g4_alt1()
+                    // 289: p2(id, 0 = empty), p1(count), 255 -> p4
+                    if (legacy) {
+                        invType[i] = pkt.g2()
+                        var count = pkt.g1()
+                        if (count == 255) {
+                            count = pkt.g4()
+                        }
+                        invNumber[i] = count
+                    } else {
+                        invType[i] = pkt.g2_alt3()
+                        var count = pkt.g1_alt2()
+                        if (count == 255) {
+                            count = pkt.g4_alt1()
+                        }
+                        invNumber[i] = count
                     }
-                    invNumber[i] = count
                 }
                 for (i in size until invType.size) {
                     invType[i] = 0
@@ -436,16 +503,17 @@ class InterfaceState(
                 }
             }
             ServerProt.UPDATE_INV_STOP_TRANSMIT -> {
-                val com = IfType.list[pkt.g2_alt1()] ?: return true
+                // 289: p2(component)
+                val com = IfType.list[if (legacy) pkt.g2() else pkt.g2_alt1()] ?: return true
                 val invType = com.linkObjType ?: return true
                 for (i in invType.indices) {
                     invType[i] = 0
                 }
             }
             ServerProt.VARP_SMALL -> {
-                // 377: p2_alt2(varp), p1_alt3(value)
-                val varp = pkt.g2_alt2()
-                val value = pkt.g1b_alt3()
+                // 377: p2_alt2(varp), p1_alt3(value); 289: p2(varp), p1(value)
+                val varp = if (legacy) pkt.g2() else pkt.g2_alt2()
+                val value = if (legacy) pkt.g1b() else pkt.g1b_alt3()
                 if (varp in vars.indices) {
                     varServ[varp] = value
                     if (vars[varp] != value) {
@@ -456,8 +524,16 @@ class InterfaceState(
             }
             ServerProt.VARP_LARGE -> {
                 // 377: p4_alt3(value) FIRST, then p2_alt1(varp)
-                val value = pkt.g4_alt3()
-                val varp = pkt.g2_alt1()
+                // 289: p2(varp), p4(value)
+                val value: Int
+                val varp: Int
+                if (legacy) {
+                    varp = pkt.g2()
+                    value = pkt.g4()
+                } else {
+                    value = pkt.g4_alt3()
+                    varp = pkt.g2_alt1()
+                }
                 if (varp in vars.indices) {
                     varServ[varp] = value
                     if (vars[varp] != value) {
@@ -653,6 +729,12 @@ class InterfaceState(
         ) ?: return
         // TS doAction 9449-9470: each OPHELDn uses its own byte-order variant
         // AND field order (a=objId, b=slot, c=comId) — plain p2 mis-encodes.
+        // 289 fork: obj, slot, com plain for every op.
+        if (legacy) {
+            pkt.p2(objId); pkt.p2(slot); pkt.p2(comId)
+            flush()
+            return
+        }
         when (op) {
             1 -> { pkt.p2_alt2(comId); pkt.p2_alt1(slot); pkt.p2_alt1(objId) }
             2 -> { pkt.p2_alt1(comId); pkt.p2_alt1(objId); pkt.p2_alt2(slot) }
@@ -674,6 +756,12 @@ class InterfaceState(
                 else -> ClientProt.INV_BUTTON5
             },
         ) ?: return
+        // 289 fork: obj, slot, com plain for every op
+        if (legacy) {
+            pkt.p2(objId); pkt.p2(slot); pkt.p2(comId)
+            flush()
+            return
+        }
         when (op) {
             1 -> { pkt.p2(comId); pkt.p2b(slot); pkt.p2(objId) }
             2 -> { pkt.p2(comId); pkt.p2b(objId); pkt.p2b(slot) }
@@ -687,9 +775,18 @@ class InterfaceState(
     /** INV_BUTTOND: drop the item in a slot (TS 2325-2340). */
     fun sendDrop(comId: Int, slot: Int, objId: Int) {
         val pkt = out(ClientProt.INV_BUTTOND) ?: return
-        pkt.p2(slot)
-        pkt.p2(objId)
-        pkt.p2b(comId)
+        if (legacy) {
+            // 289: com, slot, targetSlot, mode (7 B); drop = no target
+            pkt.p2(comId); pkt.p2(slot); pkt.p2(65535); pkt.p1(0)
+            flush()
+            return
+        }
+        // 377 wire is 7 B too (targetSlot p2_alt3, mode p1_alt1, com p2_alt2,
+        // slot p2_alt1); the previous 6-byte write desynced the stream.
+        pkt.p2_alt3(65535)
+        pkt.p1_alt1(0)
+        pkt.p2_alt2(comId)
+        pkt.p2_alt1(slot)
         flush()
     }
 
@@ -930,12 +1027,18 @@ class InterfaceState(
             // p2(targetObj) p2_alt1(heldSlot) p2_alt1(heldObj) p2_alt3(heldCom)
             // p2_alt2(targetSlot) p2_alt2(targetCom)
             val pkt = out(ClientProt.OPHELDU) ?: return
-            pkt.p2(objId)
-            pkt.p2_alt1(usedItemSlot)
-            pkt.p2_alt1(usedItemObj)
-            pkt.p2_alt3(usedItemCom)
-            pkt.p2_alt2(slot)
-            pkt.p2_alt2(com.id)
+            if (legacy) {
+                // 289: obj, slot, com, useObj, useSlot, useCom all plain
+                pkt.p2(objId); pkt.p2(slot); pkt.p2(com.id)
+                pkt.p2(usedItemObj); pkt.p2(usedItemSlot); pkt.p2(usedItemCom)
+            } else {
+                pkt.p2(objId)
+                pkt.p2_alt1(usedItemSlot)
+                pkt.p2_alt1(usedItemObj)
+                pkt.p2_alt3(usedItemCom)
+                pkt.p2_alt2(slot)
+                pkt.p2_alt2(com.id)
+            }
             flush()
             usedItemName = null
             usedItemSlot = -1

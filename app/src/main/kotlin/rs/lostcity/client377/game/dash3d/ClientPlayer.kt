@@ -63,6 +63,18 @@ class ClientPlayer : ClientEntity() {
         // Wire format verified against the live engine: gender(1),
         // prayer(1), skull(1), 12 varint parts (0 -> none, else msb<<8|lsb),
         // colours(5), anims(7×p2), username37(p8), combat(1), skill(2).
+        // 289 forks: gender(1) + headicons(1) (an icon INDEX, not two icon
+        // bytes), then the same 12 varint parts onward (webclient
+        // ClientPlayer.setAppearance).
+        if (legacyEntityWire) {
+            gender = buf.g1()
+            headicons = buf.g1()
+            transmog = null
+            team = 0
+            readAppearanceParts(buf)
+            readAppearanceTail(buf)
+            return
+        }
         gender = buf.g1()
         val prayerIcon = buf.g1()
         val skullIcon = buf.g1()
@@ -70,6 +82,11 @@ class ClientPlayer : ClientEntity() {
         transmog = null
         team = 0
 
+        readAppearanceParts(buf)
+        readAppearanceTail(buf)
+    }
+
+    private fun readAppearanceParts(buf: Packet) {
         for (part in 0 until 12) {
             val msb = buf.g1()
             if (msb == 0) {
@@ -89,7 +106,9 @@ class ClientPlayer : ClientEntity() {
                 }
             }
         }
+    }
 
+    private fun readAppearanceTail(buf: Packet) {
         for (part in 0 until 5) {
             var c = buf.g1()
             if (c < 0 || c >= RECOL_1D[part].size) {

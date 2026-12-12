@@ -229,6 +229,11 @@ class Packet(val data: ByteArray, var pos: Int = 0) {
         data[pos++] = value.toByte()
     }
 
+    /** TS `p1_alt1` (377 alt writer): `(value + 128) & 0xff`. */
+    fun p1_alt1(value: Int) {
+        data[pos++] = ((value + 128) and 0xff).toByte()
+    }
+
     /** TS `p1_alt3` (377 alt writer): `(128 - value) & 0xff`. */
     fun p1_alt3(value: Int) {
         data[pos++] = ((128 - value) and 0xff).toByte()
