@@ -406,7 +406,9 @@ class GameEngine : ViewModel() {
     private fun showDockMenu(@Suppress("UNUSED_PARAMETER") pr: RectF, labels: List<String>, ax: Float, ay: Float) {
         // Anchor at the finger like the world menu; the same rect drives both
         // drawing and hit-testing, so they can never drift apart.
-        val w = 420f
+        // v0.31.36 (user: "the context menu should stretch to fit content"):
+        // width follows the longest label instead of a fixed 420px box.
+        val w = menuWidthFor(labels, surfaceW - 16f)
         val h = labels.size * menuRowH + 4f
         val left = ax.coerceIn(8f, (surfaceW - w - 8f).coerceAtLeast(8f))
         val topP = ay.coerceIn(8f, (surfaceH - h - 8f).coerceAtLeast(8f))
@@ -432,6 +434,24 @@ class GameEngine : ViewModel() {
 
     /** Row height of the drawn menu (surface px) — shared draw/hit geometry. */
     private val menuRowH = 56f
+
+    /**
+     * Measurement paint matching the renderer's `menuTextPaint` (32px
+     * monospace) — used to size the context menu box to its content
+     * (v0.31.36, user: "right click context menu should stretch to fit
+     * content — currently text can spill out").
+     */
+    private val menuMeasure = android.graphics.Paint().apply {
+        textSize = 32f
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.NORMAL)
+    }
+
+    /** Menu width fitting the longest (colour-tag-stripped) label + padding. */
+    private fun menuWidthFor(labels: List<String>, maxW: Float): Float {
+        var tw = 0f
+        for (l in labels) tw = maxOf(tw, menuMeasure.measureText(l.replace(TAG_COLOUR, "")))
+        return (tw + 44f).coerceIn(240f, maxOf(240f, maxW))
+    }
 
     /** Row index (or -1) the surface point (x,y) covers in the open menu. */
     private fun menuRowIndexOf(x: Float, y: Float): Int {
@@ -534,8 +554,10 @@ class GameEngine : ViewModel() {
                 loop.runMenuItem(items.first())
                 return@launch
             }
-            // clamp the box inside the world frame
-            val w = minOf(dst.width() * 0.9f, 460f)
+            // clamp the box inside the world frame; v0.31.36 (user): the box
+            // STRETCHES to fit the longest label (was a fixed ≤460px width
+            // that clipped "Examine …" style rows).
+            val w = menuWidthFor(items.map { it.label }, dst.width() * 0.9f)
             var left = x
             val top = y
             if (left + w > dst.right) left = dst.right - w
@@ -1558,8 +1580,11 @@ class GameEngine : ViewModel() {
                 rs.lostcity.client377.game.client.MiniMap.FRAME_H,
             )
             val isWide = rs.lostcity.client377.shell.fold.LayoutMath.isWideLayout(canvas.width, canvas.height)
-            // v0.31.27 (user): 50% of the previous diameter (0.245/0.18)
-            val mw = canvas.width * (if (isWide) MINIMAP_WIDE else 0.1225f)
+            // v0.31.36 (user: "the minimap needs to be bigger"): ~55% larger
+            // dial than v0.31.27's halving (0.1225/0.09 → 0.19/0.14) — big
+            // enough that the click-to-walk target is a comfortable thumb
+            // tap; tap routing scales with the rect, so navigation follows.
+            val mw = canvas.width * (if (isWide) MINIMAP_WIDE else 0.19f)
             val mh = mw * rs.lostcity.client377.game.client.MiniMap.FRAME_H /
                 rs.lostcity.client377.game.client.MiniMap.FRAME_W
             // v0.31.27 (user): TOP-RIGHT in every config. Dodge the display
@@ -2081,6 +2106,15 @@ class GameEngine : ViewModel() {
          */
         private var dlgDst = RectF()
 
+        /** v0.31.36: classic dark plate hugging the dialogue crop. */
+        private val dlgPlate = RectF()
+        private val dlgPlatePaint = Paint().apply { color = Color.argb(215, 12, 12, 18) }
+        private val dlgPlateEdgePaint = Paint().apply {
+            color = Color.argb(170, 140, 120, 70)
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+        }
+
         /** Hit rect + scale of the composited chat-modal overlay (null = none). */
         private var dlgHit: RectF? = null
         private var dlgHitScale = 1f
@@ -2105,8 +2139,18 @@ class GameEngine : ViewModel() {
             val ph = bm.height * scale
             val left = box.left + (box.width() - pw) / 2f
             val top = box.top + (box.height() - ph) / 2f
+            // v0.31.36 (user: "make dialogue box fit NPC dialogue"): the
+            // dialogue gets its OWN classic plate hugging the cropped bitmap
+            // — a dark box with a subtle frame around exactly the head +
+            // lines + option rows — instead of a bare transparent crop
+            // floating inside the full-width chat band.
+            dlgPlate.set(left - 10f, top - 8f, left + pw + 10f, top + ph + 8f)
+            canvas.drawRoundRect(dlgPlate, 8f, 8f, dlgPlatePaint)
+            canvas.drawRoundRect(dlgPlate, 8f, 8f, dlgPlateEdgePaint)
             dlgDst.set(left, top, left + pw, top + ph)
             canvas.drawBitmap(bm, null, dlgDst, smoothBlit)
+            // Hit rect stays the BITMAP rect (dlgChatTap remaps through
+            // dlgHitScale); the plate is decoration around it.
             dlgTapRect.set(dlgDst)
             dlgHit = dlgTapRect
             dlgHitScale = scale
@@ -2139,8 +2183,11 @@ class GameEngine : ViewModel() {
                 // band spans the full dock width; only a small page margin.
                 val band = RectF(dst.left + pad, dst.top + 2f, dst.right - pad, dst.bottom - 2f)
                 canvas.drawRect(band, chatBandPaint)
-                canvas.drawRect(band, plateEdgePaint)
+                // v0.31.36: while the dialogue owns the band, skip the band's
+                // frame — the dialogue's own plate is the visible box (the
+                // band frame peeked out as stray edge slivers beside it).
                 if (suppressLines) return
+                canvas.drawRect(band, plateEdgePaint)
                 val maxLines = ((band.height() - 2f * pad) / lh).toInt().coerceAtLeast(1)
                 var y = band.top + pad + 28f
                 // chat text wraps at the band width (user: ellipsis cut it off)
@@ -2210,7 +2257,7 @@ class GameEngine : ViewModel() {
         const val LOGOUT_TAB = 10 // was logout panel — disconnects to the title
 
         /** Minimap width as a fraction of the canvas (slimmer on wide screens). */
-        const val MINIMAP_WIDE = 0.09f
+        const val MINIMAP_WIDE = 0.14f
 
         /** RS colour tags (`@red@`) stripped for canvas text. */
         private val TAG_COLOUR = Regex("@[a-z0-9]{3}@")

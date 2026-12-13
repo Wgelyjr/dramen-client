@@ -191,10 +191,16 @@ object InterfaceRenderer {
         if (r == 0 && g == 0 && b == 0) {
             return 0xFFF4E6C8.toInt()
         }
+        // v0.31.36 (user: "fix the colours" on the dialogue): hue-preserving
+        // lift. The old +160/+150/+130 channel shift turned the NPC name's
+        // dark red (0x800000) into salmon; scale the channels instead so the
+        // color READS as the same (just brighter) colour on the dark plate.
+        val maxC = maxOf(r, maxOf(g, b))
+        val k = 255f / maxC
         return 0xff000000.toInt() or
-            ((r + 160).coerceAtMost(255) shl 16) or
-            ((g + 150).coerceAtMost(255) shl 8) or
-            ((b + 130).coerceAtMost(255))
+            ((r * k).toInt().coerceAtMost(255) shl 16) or
+            ((g * k).toInt().coerceAtMost(255) shl 8) or
+            ((b * k).toInt().coerceAtMost(255))
     }
 
     fun drawInterface(
