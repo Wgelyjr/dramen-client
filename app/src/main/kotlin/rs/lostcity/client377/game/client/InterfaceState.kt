@@ -55,6 +55,9 @@ class InterfaceState(
             return
         }
         val clientCode = VarpType.list[id].clientcode
+        if (clientCode != 0) {
+            android.util.Log.i("LC377DBG", "clientVar varp=$id code=$clientCode value=${vars[id]}")
+        }
         when (clientCode) {
             0 -> Unit
             1 -> {
@@ -203,8 +206,23 @@ class InterfaceState(
         private set
 
     /** Load interface definitions + media sprites + fonts (TS 1227/1084). */
-    fun loadMedia(interfaces: JagFile, media: JagFile, fonts: Array<PixFont?>?) {
+    fun loadMedia(interfaces: JagFile, media: JagFile, fonts: Array<PixFont?>?, config: JagFile) {
         IfType.init(interfaces, media, fonts)
+        // v0.31.37 (user: "volume setting does nothing"): varp.dat was never
+        // loaded, so numDefinitions stayed 0 and `clientVar` early-returned —
+        // every clientcode side effect (music/sfx volume 3/4, brightness 1,
+        // chat fx 6) was dead on every server. TS loads VarPlayerType from
+        // the CONFIG master's `varp.dat` in p200.
+        runCatching { VarpType.init(config) }.onFailure {
+            android.util.Log.w("LC377", "VarpType.init failed", it)
+        }
+        if (VarpType.numDefinitions > 0) {
+            val cc = ArrayList<String>()
+            for (i in 0 until VarpType.numDefinitions) {
+                if (VarpType.list[i].clientcode != 0) cc.add("$i:${VarpType.list[i].clientcode}")
+            }
+            android.util.Log.i("LC377", "varp defs=${VarpType.numDefinitions} clientcodes=$cc")
+        }
         // TS IfType.init order: [p11, p12, b12, q8] — index 0 is p11, the
         // font inventory counts draw with (TS 10578 this.p11).
         invCountFont = fonts?.getOrNull(0)

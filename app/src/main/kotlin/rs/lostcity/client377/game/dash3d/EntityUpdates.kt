@@ -60,6 +60,44 @@ class EntityUpdates(
         }
     }
 
+    /**
+     * Move every entity into the coordinate frame of a new zone base
+     * (TS mapBuild: `routeX[i] -= G; x -= 128*G` for npcs and players,
+     * G = newBase - oldBase). The engine re-bases player coordinates the
+     * moment it writes RebuildNormal but never re-anchors by teleport on a
+     * walk rebuild — without this shift every crossing draws the whole
+     * scene offset by the base delta (user report "sliding and teleporting",
+     * v0.31.37). Call while the pump is paused (GameSession.rebuildPause)
+     * so no packet decodes between the base swap and the shift.
+     */
+    fun rebase(newBaseX: Int, newBaseZ: Int) {
+        val g = newBaseX - baseX
+        val h = newBaseZ - baseZ
+        baseX = newBaseX
+        baseZ = newBaseZ
+        if (g == 0 && h == 0) return
+        synchronized(this) {
+            for (i in npc.indices) {
+                val e = npc[i] ?: continue
+                for (j in 0 until 10) {
+                    e.routeX[j] -= g
+                    e.routeZ[j] -= h
+                }
+                e.x -= g * 128
+                e.z -= h * 128
+            }
+            for (i in players.indices) {
+                val e = players[i] ?: continue
+                for (j in 0 until 10) {
+                    e.routeX[j] -= g
+                    e.routeZ[j] -= h
+                }
+                e.x -= g * 128
+                e.z -= h * 128
+            }
+        }
+    }
+
     /** TS `Client.minusedlevel` — the level the local player stands on. */
     var minusedlevel: Int = 0
 
@@ -389,6 +427,8 @@ class EntityUpdates(
             }
 
             if (mask and NpcUpdate.FACESQUARE != 0) {
+                // engine-377 `NpcInfoFaceCoord.encode` = p2_alt3(x), p2_alt1(z)
+                // (the 289 fork uses plain p2 — see getNpcPosExtended289).
                 npc.faceSquareX = buf.g2_alt3()
                 npc.faceSquareZ = buf.g2_alt1()
             }

@@ -35,7 +35,7 @@ class InterfacePacketTest {
     private fun interfaceState(): Pair<InterfaceState, JagFile> {
         val (config, title) = jags()
         val state = InterfaceState(GameSession(null), null)
-        state.loadMedia(config, media = title, fonts = null)
+        state.loadMedia(config, media = title, fonts = null, config = config)
         return state to title
     }
 

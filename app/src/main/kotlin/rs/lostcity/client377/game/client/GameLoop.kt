@@ -50,6 +50,14 @@ class GameLoop(
 
     private var session: GameSession? = null
 
+    /**
+     * Freeze/unfreeze the network pump (used across zone rebuilds — see
+     * `GameSession.rebuildPause`; only meaningful once a session exists).
+     */
+    fun setPumpPaused(paused: Boolean) {
+        session?.rebuildPause = paused
+    }
+
     /** The server stream died mid-flight (see GameSession.pump): the cycle
      *  keeps pumping nothing, only the canvas stays alive — the historical
      *  "frozen idle" face. Surfaced by the shell since v0.31.5. */
@@ -1035,8 +1043,7 @@ class GameLoop(
         if (prev != null) {
             prev.retarget(capturedWorld!!, capturedGroundh!!, capturedMapl!!)
         }
-        ents.baseX = (zx - 6) * 8
-        ents.baseZ = (zz - 6) * 8
+        ents.rebase((zx - 6) * 8, (zz - 6) * 8)
         ents.collision = capturedCollision
         entities = ents
         session?.entities = ents
@@ -1060,7 +1067,7 @@ class GameLoop(
             val crcs = rs.lostcity.client377.game.net.CacheBootstrap.fetchCrcs(http, base)
             // The three masters are independent — fetch concurrently so the
             // warm (disk-cached) path pays one round-trip, not three.
-            val (config, media, title) = kotlinx.coroutines.coroutineScope {
+            val masters = kotlinx.coroutines.coroutineScope {
                 val c = async(kotlinx.coroutines.Dispatchers.IO) {
                     rs.lostcity.client377.game.net.CacheBootstrap.fetchMaster(
                         http, base, "interface", 3, crcs[3], cacheRoot?.resolve("master-interface.bin"),
@@ -1077,8 +1084,19 @@ class GameLoop(
                         http, base, "title", 1, crcs[1], cacheRoot?.resolve("master-title.bin"),
                     )
                 }
-                Triple(c.await(), m.await(), t.await())
+                // varp.dat lives in the CONFIG master (TS prepareGame loads
+                // VarPlayerType from it — v0.31.37 volume-settings fix)
+                val g = async(kotlinx.coroutines.Dispatchers.IO) {
+                    rs.lostcity.client377.game.net.CacheBootstrap.fetchMaster(
+                        http, base, "config", 2, crcs[2], cacheRoot?.resolve("master-config.bin"),
+                    )
+                }
+                listOf(c.await(), m.await(), t.await(), g.await())
             }
+            // names follow CacheBootstrap.CATEGORY_NAMES: index 3 = the
+            // interface master (if definitions), 2 = the config master
+            // (varp.dat + the other config dats).
+            val (interfaces, media, title, config) = masters
             val fonts = arrayOf(
                 runCatching { rs.lostcity.client377.game.graphics.PixFont.depack(title.jagFile, "p11_full", false) }.getOrNull(),
                 runCatching { rs.lostcity.client377.game.graphics.PixFont.depack(title.jagFile, "p12_full", false) }.getOrNull(),
@@ -1086,7 +1104,7 @@ class GameLoop(
                 runCatching { rs.lostcity.client377.game.graphics.PixFont.depack(title.jagFile, "q8_full", true) }.getOrNull(),
             )
             val st = InterfaceState(session, ents)
-            st.loadMedia(config.jagFile, media.jagFile, fonts)
+            st.loadMedia(interfaces.jagFile, media.jagFile, fonts, config.jagFile)
             // hitsplat sprites (TS prepareGame 1078-1083: 20 frames of
             // `hitmarks`) + p11 for the damage number
             for (i in 0 until 20) {
@@ -1701,7 +1719,10 @@ class GameLoop(
             )
             val gx = World.groundX
             val gz = World.groundZ
-            if (gx == -1 || gz == -1) return -1
+            if (gx == -1 || gz == -1) {
+                android.util.Log.i("LC377DBG", "tapToWalk picking miss view=$viewX,$viewY")
+                return -1
+            }
             return walkTo(gx, gz)
         }
     }
@@ -2366,6 +2387,11 @@ class GameLoop(
         val ents = entities ?: return -1
         synchronized(ents) {
             val ok = tryMoveClick(ents, dstX, dstZ, true, 0, 0, 0, 0, 0, ClientProt.MOVE_GAMECLICK)
+            android.util.Log.i(
+                "LC377DBG",
+                "walkTo dst=$dstX,$dstZ lp=${ents.localPlayer.routeX[0]},${ents.localPlayer.routeZ[0]} " +
+                    "queue=${ents.localPlayer.routeLength} ok=$ok",
+            )
             return if (ok) walker.tryMoveNearest else -1
         }
     }
@@ -2605,6 +2631,12 @@ class GameLoop(
                 tryNearest, locWidth, locLength, locAngle, locShape, forceapproach,
             )
         ) {
+            android.util.Log.i(
+                "LC377DBG",
+                "tryMove FAILED src=${lp.routeX[0]},${lp.routeZ[0]} dst=$dstX,$dstZ " +
+                    "lvl=${ents.minusedlevel} " +
+                        ("srcFlags=" + (cmap.flags.getOrNull((lp.routeX[0] - cmap.startX) * 104 + (lp.routeZ[0] - cmap.startZ)) ?: -999)),
+            )
             return false
         }
 
@@ -2617,6 +2649,12 @@ class GameLoop(
         val startX = walker.resultX[idx]
         val startZ = walker.resultZ[idx]
 
+        android.util.Log.i(
+            "LC377DBG",
+            "moveClick start=${walker.resultX[length - 1]},${walker.resultZ[length - 1]} " +
+                "abs=${walker.resultX[length - 1] + ents.baseX},${walker.resultZ[length - 1] + ents.baseZ} " +
+                "base=${ents.baseX},${ents.baseZ} n=$bufferSize",
+        )
         val out = login.beginOut(packet)
         out.p1(bufferSize + bufferSize + 3)
         if (session?.legacy == true) {

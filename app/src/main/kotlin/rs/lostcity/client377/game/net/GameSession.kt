@@ -36,6 +36,17 @@ class GameSession(val login: LoginSession?) {
 
     @Volatile var lastInAt = 0L // LC377DBG
 
+    /**
+     * Set while the world rebuilds a new centre zone. TS builds the map
+     * synchronously — no packet can land mid-rebuild. Our loadWorld suspends
+     * on HTTP, and the 50 Hz cycle pump would keep decoding during it: the
+     * server's post-rebuild PLAYER_INFO re-anchors the local player to the
+     * OLD base, then baseX/Z shifts under it and the sprite slides/teleports
+     * ~8 tiles per crossing (user report, both prod servers). While set, the
+     * pump leaves bytes buffered on the socket (v0.31.37).
+     */
+    @Volatile var rebuildPause: Boolean = false
+
     /** Interface engine state (set once the world loop decodes the interfaces). */
     var ifaces: rs.lostcity.client377.game.client.InterfaceState? = null
 
@@ -67,7 +78,7 @@ class GameSession(val login: LoginSession?) {
     /** Pump one message only if bytes are already buffered (30 Hz loop use). */
     fun pumpNowait(): Boolean {
         val login = login ?: return false
-        if (!connected || login.stream.available == 0) return false
+        if (rebuildPause || !connected || login.stream.available == 0) return false
         return pump()
     }
 
@@ -122,7 +133,13 @@ class GameSession(val login: LoginSession?) {
                 // The slot is how npc FACE_ENTITY values map back to the local
                 // player — without it npcs never face who they attack.
                 if (legacy) {
-                    pkt.g2() // uid (289 order: p2 uid, pbool members)
+                    // TS 289 ptype 120: `selfSlot = in.g2(); membersAccount = in.g1()`.
+                    // Dropping the slot left selfSlot = -1, so entityFace could
+                    // never resolve an npc's FACE_ENTITY of 32768+slot to the
+                    // local player — npcs fought (and faced) without turning to
+                    // their player target (user report "the guard turned away",
+                    // v0.31.37).
+                    entities?.selfSlot = pkt.g2()
                     pkt.g1()
                 } else {
                     pkt.g1() // membersAccount (unused so far)

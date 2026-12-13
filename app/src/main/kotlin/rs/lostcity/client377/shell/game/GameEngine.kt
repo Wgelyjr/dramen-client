@@ -514,7 +514,11 @@ class GameEngine : ViewModel() {
             if (!long) {
                 // interface layer first (dialogs, modals, tutorial overlay):
                 // a consumed tap must not walk (TS modal priority)
+                val modal = loop.mainModalRoot()
                 val consumed = loop.ifaces != null && loop.interfaceTap(ix, iy) != null
+                if (consumed && modal != null) {
+                    android.util.Log.i("LC377DBG", "tap swallowed by mainModal id=${loop.ifaces?.mainModalId} at $ix,$iy")
+                }
                 val items = loop.menuAt(wx, wy)
                 if (consumed) return@launch
                 // Mobile default: a tap on something interactive performs its
@@ -894,6 +898,13 @@ class GameEngine : ViewModel() {
                                     "zone change ${loop.centreZoneX},${loop.centreZoneZ} -> ${loop.zoneX},${loop.zoneZ}",
                                 )
                             worldStatus.value = "loading zone…"
+                            // Freeze the cycle pump across the rebuild: TS's
+                            // map build is synchronous, so the server's
+                            // post-rebuild PLAYER_INFO can only land on the
+                            // NEW base. Suspended HTTP + live pump anchored
+                            // the player to the old base and the sprite slid
+                            // ~8 tiles off (v0.31.37 "sliding/teleporting").
+                            loop.setPumpPaused(true)
                             try {
                                 kotlinx.coroutines.withContext(Dispatchers.IO) { loop.loadWorld() }
                                 worldStatus.value = "zone ${loop.centreZoneX},${loop.centreZoneZ}"
@@ -901,6 +912,8 @@ class GameEngine : ViewModel() {
                                 if (e is kotlinx.coroutines.CancellationException) throw e
                                 GameLog.e("LC377", "zone reload failed", e)
                                 worldStatus.value = "error: zone reload ${e.message}"
+                            } finally {
+                                loop.setPumpPaused(false)
                             }
                         }
                         next += 20
