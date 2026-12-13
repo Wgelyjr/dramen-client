@@ -772,8 +772,9 @@ class InterfaceState(
         flush()
     }
 
-    /** INV_BUTTON[1..5] on an inventory slot (TS 9616-9636 field variants). */
+    /** INV_BUTTON[1..5] on an inventory slot. */
     fun sendInvButton(op: Int, comId: Int, slot: Int, objId: Int) {
+        android.util.Log.i("LC377DBG", "-> INV_BUTTON op=$op com=$comId slot=$slot obj=$objId")
         val pkt = out(
             when (op) {
                 1 -> ClientProt.INV_BUTTON1
@@ -789,12 +790,22 @@ class InterfaceState(
             flush()
             return
         }
+        // 377 fork wire (device forensics 2026-12-13, vs the live world's
+        // InvButtonDecoder): the per-op FIELD ORDER + variant encoding is
+        //   op1: obj=alt2, com, slot
+        //   op2: slot=alt2, obj=alt1, com=alt1
+        //   op3: obj=alt1, slot=alt3, com
+        //   op4: com=alt3, slot=alt1, obj
+        //   op5: slot=alt3, obj=alt3, com=alt1
+        // The old (289-webclient-era TS line reference) layout decoded to
+        // garbage here — the server rejected every bank deposit/withdraw as
+        // "item not in inventory" (silently) on :8889.
         when (op) {
-            1 -> { pkt.p2(comId); pkt.p2b(slot); pkt.p2(objId) }
-            2 -> { pkt.p2(comId); pkt.p2b(objId); pkt.p2b(slot) }
-            3 -> { pkt.p2b(slot); pkt.p2(comId); pkt.p2(objId) }
-            4 -> { pkt.p2b(slot); pkt.p2(objId); pkt.p2b(comId) }
-            else -> { pkt.p2(objId); pkt.p2(comId); pkt.p2b(slot) }
+            1 -> { pkt.p2_alt2(objId); pkt.p2(comId); pkt.p2(slot) }
+            2 -> { pkt.p2_alt2(slot); pkt.p2_alt1(objId); pkt.p2_alt1(comId) }
+            3 -> { pkt.p2_alt1(objId); pkt.p2_alt3(slot); pkt.p2(comId) }
+            4 -> { pkt.p2_alt3(comId); pkt.p2_alt1(slot); pkt.p2(objId) }
+            else -> { pkt.p2_alt3(slot); pkt.p2_alt3(objId); pkt.p2_alt1(comId) }
         }
         flush()
     }

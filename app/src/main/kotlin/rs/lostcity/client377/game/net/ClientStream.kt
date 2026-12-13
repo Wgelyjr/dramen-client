@@ -88,7 +88,14 @@ class ClientStream private constructor(private val socket: WebSocket) {
     }
 
     companion object {
-        private const val READ_TIMEOUT_MS = 10_000L // v0.31.13: the engine writes *something* to a live session every 300 ms cycle; 30 s let a stalled connection sit as a dead zombie (frozen taps) half a minute before the watchdog even spoke (user report "flicker + character won't move")
+        // v0.31.13 assumed the 289 engine writes *something* every 300 ms cycle.
+        // The 377 engine (:8889) legitimately goes 10 s+ silent for a still
+        // player with no zone/NPC deltas — a Talk-to Banker in the tutorial
+        // bank was dropped as "read timeout" on an alive connection (device
+        // forensics 2026-12-13). Dead-socket detection is the 10 s WS
+        // pingInterval above (fails in ~20 s); this timeout only needs to
+        // catch mid-frame stalls, which no healthy engine produces.
+        private const val READ_TIMEOUT_MS = 45_000L
         private const val WRITE_LIMIT = 5_000
 
         /** Opens `ws://host` with the `binary` subprotocol (TS `openSocket`). */

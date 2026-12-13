@@ -909,18 +909,27 @@ class GameLoop(
     /** Component screen origin: walk the [rs.lostcity.client377.game.config.IfType.parent]
      * chain added at decode (TS derives it from the child ids). */
     private fun componentScreen(com: rs.lostcity.client377.game.config.IfType, baseX: Int, baseY: Int): Pair<Int, Int> {
+        // Positions in this fork's interface cache live in the PARENT's
+        // childX/childY arrays (the components' own x/y decode to 0), so
+        // the walk adds each ancestor's childX/childY entry for the current
+        // component's index, minus every ancestor TYPE_LAYER's scrollPos
+        // (matching drawInterface's recursion and the draw-time childY
+        // shift). The old walk used the components' x/y (always 0) and
+        // stopped at the direct parent, so nested inv grids (bank_main's
+        // inventory sits two levels deep) got slot math in local coordinates
+        // and every bank withdraw/deposit tap resolved to the wrong slot
+        // (device forensics 2026-12-13).
         var x = com.x + baseX
         var y = com.y + baseY
-        var cur = com
+        var cur: rs.lostcity.client377.game.config.IfType? = com
         while (true) {
-            val p = cur.parent ?: break
-            val children = p.children ?: break
-            val idx = children.indexOf(cur.id)
+            val parent = cur?.parent ?: break
+            val idx = cur?.id?.let { id -> parent.children?.indexOfFirst { it == id } } ?: -1
             if (idx < 0) break
-            x += p.childX?.getOrNull(idx) ?: 0
-            y += (p.childY?.getOrNull(idx) ?: 0) -
-                if (p.type == rs.lostcity.client377.game.config.ComponentType.TYPE_LAYER) p.scrollPos else 0
-            cur = p
+            x += parent.childX?.getOrNull(idx) ?: 0
+            y += (parent.childY?.getOrNull(idx) ?: 0) -
+                if (parent.type == rs.lostcity.client377.game.config.ComponentType.TYPE_LAYER) parent.scrollPos else 0
+            cur = parent
         }
         return x to y
     }
