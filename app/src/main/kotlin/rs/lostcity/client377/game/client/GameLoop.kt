@@ -437,6 +437,122 @@ class GameLoop(
     }
 
     /**
+     * Long-press (right-click equivalent) over the interface layer:
+     *  * an item slot in a MODAL inventory (bank grid) opens its full option
+     *    menu — labels only, the shell shows them and executes the pick via
+     *    [panelItemMenu] against pressedCom/pressedSlot (TS right-click on a
+     *    slot → option list; v0.31.34, long-press used to fall through to the
+     *    world and open the walk menu through the bank window);
+     *  * a press on any other modal component or the modal's dead space is
+     *    CONSUMED with no menu (an empty list) — right-click never acts
+     *    through an open main modal;
+     *  * overlays/chat modals fall through on a miss like [interfaceTap].
+     * Null = the interface did not take the press (world menu proceeds).
+     */
+    fun interfaceLongPress(x: Int, y: Int): List<String>? {
+        val st = ifaces ?: return null
+        mainModalRoot()?.let { root ->
+            if (st.legacy) {
+                val r = legacyModalRect(root)
+                if (r[2] != root.width) {
+                    val mx = ((x - r[0]).toLong() * root.width / r[2]).toInt()
+                    val my = ((y - r[1]).toLong() * root.height / r[3]).toInt()
+                    if (mx !in 0 until root.width || my !in 0 until root.height) return emptyList()
+                    return longPressComponent(st, root, mx, my, 0, 0) ?: emptyList()
+                }
+            }
+            val ox = (viewWidth - root.width) / 2
+            val oy = (viewHeight - root.height) / 2
+            return longPressComponent(st, root, x, y, ox, oy) ?: emptyList()
+        }
+        rs.lostcity.client377.game.config.IfType.list.getOrNull(st.mainOverlayId)?.let { root ->
+            if (st.legacy) {
+                val r = legacyModalRect(root)
+                if (r[2] != root.width) {
+                    val mx = ((x - r[0]).toLong() * root.width / r[2]).toInt()
+                    val my = ((y - r[1]).toLong() * root.height / r[3]).toInt()
+                    if (mx in 0 until root.width && my in 0 until root.height) {
+                        longPressComponent(st, root, mx, my, 0, 0)?.let { return it }
+                    }
+                    return null
+                }
+            }
+            val ox = (viewWidth - root.width) / 2
+            val oy = (viewHeight - root.height) / 2
+            longPressComponent(st, root, x, y, ox, oy)?.let { return it }
+        }
+        return null
+    }
+
+    /** [interfaceLongPress] on one root: labels for a filled slot, empty
+     * list to consume, null when the point hits nothing. */
+    private fun longPressComponent(
+        st: InterfaceState,
+        root: rs.lostcity.client377.game.config.IfType,
+        x: Int,
+        y: Int,
+        ox: Int,
+        oy: Int,
+    ): List<String>? {
+        val hit = st.press(x, y, root, ox, oy) ?: return null
+        if (hit.type == rs.lostcity.client377.game.config.ComponentType.TYPE_INV) {
+            val slot = st.slotAt(hit, x, y, hitScreenX(hit, ox, oy), hitScreenY(hit, ox, oy), rootScroll(hit))
+            if (slot >= 0 && (hit.linkObjType?.getOrNull(slot) ?: 0) > 0) {
+                st.pressedCom = hit.id
+                st.pressedSlot = slot
+                return st.runItemMenuLabels(hit, slot)
+            }
+            return emptyList()
+        }
+        return emptyList()
+    }
+
+    /** Modal layer currently being drag-scrolled (component id, -1 none). */
+    @Volatile private var modalScrollTarget = -1
+
+    /**
+     * Drag START over the interface layer (v0.31.34, user: "swiping does not
+     * scroll the bank interface"): true when (x, y) sits inside a scrollable
+     * layer of the open MAIN MODAL — the drag then scrolls that layer
+     * ([interfaceModalScroll]) instead of orbiting the camera.
+     */
+    fun interfaceScrollStart(x: Int, y: Int): Boolean {
+        modalScrollTarget = -1
+        val st = ifaces ?: return false
+        val root = mainModalRoot() ?: return false
+        if (st.legacy) {
+            val r = legacyModalRect(root)
+            if (r[2] != root.width) {
+                val mx = ((x - r[0]).toLong() * root.width / r[2]).toInt()
+                val my = ((y - r[1]).toLong() * root.height / r[3]).toInt()
+                if (mx !in 0 until root.width || my !in 0 until root.height) return false
+                val layer = rs.lostcity.client377.game.client.InterfaceRenderer
+                    .scrollLayerFor(root, mx, my, 0, 0, 0)
+                modalScrollTarget = layer?.id ?: -1
+                return layer != null
+            }
+        }
+        val ox = (viewWidth - root.width) / 2
+        val oy = (viewHeight - root.height) / 2
+        val layer = rs.lostcity.client377.game.client.InterfaceRenderer
+            .scrollLayerFor(root, x, y, ox, oy, 0)
+        modalScrollTarget = layer?.id ?: -1
+        return layer != null
+    }
+
+    /** Scroll the modal layer grabbed by [interfaceScrollStart] (TS drag
+     * on the scrolled layer / wheel). Returns false at the clamp. */
+    fun interfaceModalScroll(dy: Int): Boolean {
+        val target = rs.lostcity.client377.game.config.IfType.list.getOrNull(modalScrollTarget) ?: return false
+        val max = (target.scrollHeight - target.height).coerceAtLeast(0)
+        val next = (target.scrollPos + dy).coerceIn(0, max)
+        if (next == target.scrollPos) return false
+        target.scrollPos = next
+        ifaces?.bump()
+        return true
+    }
+
+    /**
      * Where the 289 chat-dialog root rides: the 2004 client draws it inside
      * the chat box (components carry chat-area-relative coordinates, head at
      * x=34, option rows at x=111). Measure the children, center that block

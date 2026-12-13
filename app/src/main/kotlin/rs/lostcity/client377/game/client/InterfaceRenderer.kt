@@ -486,6 +486,41 @@ object InterfaceRenderer {
         hitComponent(root, x, y, rootX, rootY, scrollY)
 
     /**
+     * Deepest scrollable TYPE_LAYER (scrollHeight > height) under (x, y) —
+     * the drag-scroll target inside a modal (bank grid layer). Mirrors
+     * [hitComponent]'s bounds (inv components sized by slot pitch) but
+     * matches layers instead of buttons and prefers the innermost one.
+     */
+    fun scrollLayerFor(root: IfType, x: Int, y: Int, rootX: Int, rootY: Int, scrollY: Int): IfType? {
+        if (root.hide) {
+            return null
+        }
+        val children = root.children ?: return null
+        for (i in children.indices) {
+            val child = IfType.list[children[i]] ?: continue
+            val childX = (root.childX?.getOrNull(i) ?: 0) + rootX
+            val childY = (root.childY?.getOrNull(i) ?: 0) + rootY - scrollY
+            val hitW = if (child.type == ComponentType.TYPE_INV) child.width * (child.marginX + 32) else child.width
+            val hitH = if (child.type == ComponentType.TYPE_INV) child.height * (child.marginY + 32) else child.height
+            if (x >= childX && x < childX + hitW && y >= childY && y < childY + hitH && !child.hide) {
+                val inner = scrollLayerFor(
+                    child, x, y, childX, childY,
+                    if (child.type == ComponentType.TYPE_LAYER) child.scrollPos else 0,
+                )
+                if (inner != null) {
+                    return inner
+                }
+                if (child.type == ComponentType.TYPE_LAYER && child.children != null &&
+                    child.scrollHeight > child.height
+                ) {
+                    return child
+                }
+            }
+        }
+        return null
+    }
+
+    /**
      * TS hover pass (Client.ts 10189): deepest component containing (x, y)
      * with an overLayerId wins — the hidden info layer it names (spell
      * description, skill level line, prayer effect) then draws while

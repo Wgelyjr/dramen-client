@@ -198,6 +198,13 @@ class GameEngine : ViewModel() {
                     val dyIf = dy * 2f / dockPanelScale.coerceAtLeast(0.5f)
                     loop.panelScroll(dyIf.toInt())
                 }
+                dragInModal && loop != null -> {
+                    // Drag started inside the bank grid: scroll the modal
+                    // layer (surface px → interface px, same 2× gain).
+                    val dst = worldDst
+                    val scale = if (dst != null && dst.height() > 0f) loop.viewHeight / dst.height() else 1f
+                    loop.interfaceModalScroll((dy * scale * 2f).toInt())
+                }
                 // drag orbits the camera ONLY when it starts on the world —
                 // a swipe over the dock must never pan the viewpoint
                 dragInWorld -> worldLoop?.camera?.orbit(dx, dy)
@@ -211,10 +218,23 @@ class GameEngine : ViewModel() {
         rightClickMode = { rightClickMode },
         onDragStart = { x, y ->
             dragInPanel = dockPanelRect?.contains(x, y) == true
+            dragInModal = false
+            if (!dragInPanel) {
+                // v0.31.34 (user: "swiping does not scroll the bank
+                // interface"): a drag that starts inside a scrollable layer
+                // of the open main modal scrolls that layer, not the camera.
+                val vc = viewCoordsAt(x, y)
+                val loop = worldLoop
+                if (vc != null && loop != null && loop.ifaces != null &&
+                    loop.interfaceScrollStart(vc.first, vc.second)
+                ) {
+                    dragInModal = true
+                }
+            }
             // v0.31.28: a drag that starts ON the minimap must not orbit the
             // camera (the full-bleed world reaches under the widget).
             dragInWorld = worldDst?.contains(x, y) == true &&
-                minimapRect?.contains(x, y) != true
+                minimapRect?.contains(x, y) != true && !dragInModal
         },
         onPinchStart = {
             pinchBase = renderZoom
@@ -251,6 +271,9 @@ class GameEngine : ViewModel() {
 
     /** True while a drag started inside the panel (routes scroll vs orbit). */
     private var dragInPanel = false
+
+    /** True while a drag started on a scrollable modal layer (bank grid). */
+    private var dragInModal = false
 
     /** True while a drag started on the world viewport (only those orbit). */
     private var dragInWorld = false
@@ -445,10 +468,8 @@ class GameEngine : ViewModel() {
     private fun worldTap(x: Float, y: Float, long: Boolean) {        val loop = worldLoop
         val dst = worldDst
         if (loop == null || dst == null || dst.width() <= 0f || dst.height() <= 0f) return
-        // map to the loop's *current* render viewport (dynamic, v0.28.12),
-        // undoing the pinch render scale (v0.31.1): zoom-in shows a centre
-        // crop of view/zoom; zoom-out already grew the viewport, so the
-        // full frame is on screen.
+        // map surface px → the loop's view px (dynamic viewport, undoing the
+        // pinch render scale) — same mapping the drag router uses.
         val vw = loop.viewWidth
         val vh = loop.viewHeight
         val z = renderZoom
@@ -484,6 +505,18 @@ class GameEngine : ViewModel() {
                 }
                 return@launch
             }
+            val modal = loop.ifaces?.let { loop.interfaceLongPress(vx, vy) }
+            if (modal != null) {
+                // v0.31.34 (user: "right clicks go through the bank"): the
+                // interface layer owns every press over an open main modal —
+                // a filled grid slot opens its option menu (executed through
+                // the same pressedCom path as the dock menu), dead space is
+                // simply consumed. No world menu under the window.
+                if (modal.isNotEmpty()) {
+                    showDockMenu(RectF(), modal, x, y)
+                }
+                return@launch
+            }
             val items = loop.menuAt(vx, vy, alsoGroundOnTile = true)
             if (items.isEmpty()) return@launch // world still loading: nothing to pick
             if (items.size <= 1) {
@@ -504,6 +537,24 @@ class GameEngine : ViewModel() {
             // left-click default the single tap would have run.
             worldMenu = items.asReversed()
         }
+    }
+
+    /**
+     * Surface px → world view px for drag routing (same mapping as
+     * [worldTap]: dynamic viewport + pinch scale); null outside the view.
+     */
+    private fun viewCoordsAt(x: Float, y: Float): Pair<Int, Int>? {
+        val loop = worldLoop ?: return null
+        val dst = worldDst ?: return null
+        if (dst.width() <= 0f || dst.height() <= 0f) return null
+        val vw = loop.viewWidth
+        val vh = loop.viewHeight
+        val z = renderZoom
+        val cw = if (z > 1.01f) vw / z else vw.toFloat()
+        val ch = if (z > 1.01f) vh / z else vh.toFloat()
+        val vx = ((x - dst.left) / dst.width() * cw + (vw - cw) / 2f).toInt()
+        val vy = ((y - dst.top) / dst.height() * ch + (vh - ch) / 2f).toInt()
+        return if (vx in 0 until vw && vy in 0 until vh) vx to vy else null
     }
 
     /**
