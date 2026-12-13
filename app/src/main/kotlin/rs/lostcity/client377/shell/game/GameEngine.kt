@@ -201,9 +201,13 @@ class GameEngine : ViewModel() {
                 dragInModal && loop != null -> {
                     // Drag started inside the bank grid: scroll the modal
                     // layer (surface px → interface px, same 2× gain).
+                    // v0.31.35 (user: "scrolling is inverted"): NEGATIVE —
+                    // natural touch scroll, content follows the finger
+                    // (pull DOWN → earlier rows, thumb up), unlike the
+                    // dock's thumb-drag convention.
                     val dst = worldDst
                     val scale = if (dst != null && dst.height() > 0f) loop.viewHeight / dst.height() else 1f
-                    loop.interfaceModalScroll((dy * scale * 2f).toInt())
+                    loop.interfaceModalScroll((-dy * scale * 2f).toInt())
                 }
                 // drag orbits the camera ONLY when it starts on the world —
                 // a swipe over the dock must never pan the viewpoint
@@ -468,25 +472,30 @@ class GameEngine : ViewModel() {
     private fun worldTap(x: Float, y: Float, long: Boolean) {        val loop = worldLoop
         val dst = worldDst
         if (loop == null || dst == null || dst.width() <= 0f || dst.height() <= 0f) return
-        // map surface px → the loop's view px (dynamic viewport, undoing the
-        // pinch render scale) — same mapping the drag router uses.
+        // v0.31.35: zoom-in crops the WORLD inside the frame (GameLoop
+        // .renderZoom) so the interface overlay stays pixel-fixed. Screen
+        // → INTERFACE px is the plain dst stretch; picking WORLD entities
+        // must still undo the world crop (the visible window is the centre
+        // vw/z of the scene).
         val vw = loop.viewWidth
         val vh = loop.viewHeight
-        val z = renderZoom
-        val cw = if (z > 1.01f) vw / z else vw.toFloat()
-        val ch = if (z > 1.01f) vh / z else vh.toFloat()
-        val vx = ((x - dst.left) / dst.width() * cw + (vw - cw) / 2f).toInt()
-        val vy = ((y - dst.top) / dst.height() * ch + (vh - ch) / 2f).toInt()
-        if (vx !in 0 until vw || vy !in 0 until vh) {
-            android.util.Log.i("LC377DBG", "tap drop ($x,$y) dst=$dst -> ($vx,$vy) v=$vw x $vh")
+        val z = if (renderZoom > 1.01f) renderZoom else 1f
+        val cw = vw / z
+        val ch = vh / z
+        val ix = ((x - dst.left) / dst.width() * vw).toInt()
+        val iy = ((y - dst.top) / dst.height() * vh).toInt()
+        val wx = ((x - dst.left) / dst.width() * cw + (vw - cw) / 2f).toInt()
+        val wy = ((y - dst.top) / dst.height() * ch + (vh - ch) / 2f).toInt()
+        if (ix !in 0 until vw || iy !in 0 until vh) {
+            android.util.Log.i("LC377DBG", "tap drop ($x,$y) dst=$dst -> ($ix,$iy) v=$vw x $vh")
             return
         }
         scope.launch(kotlinx.coroutines.Dispatchers.Default) {
             if (!long) {
                 // interface layer first (dialogs, modals, tutorial overlay):
                 // a consumed tap must not walk (TS modal priority)
-                val consumed = loop.ifaces != null && loop.interfaceTap(vx, vy) != null
-                val items = loop.menuAt(vx, vy)
+                val consumed = loop.ifaces != null && loop.interfaceTap(ix, iy) != null
+                val items = loop.menuAt(wx, wy)
                 if (consumed) return@launch
                 // Mobile default: a tap on something interactive performs its
                 // default action immediately (the entity's PRIMARY scripted op:
@@ -501,11 +510,11 @@ class GameEngine : ViewModel() {
                     // (addWorldOptions guard) — a miss must not walk away
                 } else {
                     noteTouch(x, y, "Walk here")
-                    loop.tapToWalk(vx, vy)
+                    loop.tapToWalk(wx, wy)
                 }
                 return@launch
             }
-            val modal = loop.ifaces?.let { loop.interfaceLongPress(vx, vy) }
+            val modal = loop.ifaces?.let { loop.interfaceLongPress(ix, iy) }
             if (modal != null) {
                 // v0.31.34 (user: "right clicks go through the bank"): the
                 // interface layer owns every press over an open main modal —
@@ -517,7 +526,7 @@ class GameEngine : ViewModel() {
                 }
                 return@launch
             }
-            val items = loop.menuAt(vx, vy, alsoGroundOnTile = true)
+            val items = loop.menuAt(wx, wy, alsoGroundOnTile = true)
             if (items.isEmpty()) return@launch // world still loading: nothing to pick
             if (items.size <= 1) {
                 // nothing but "Walk here": walk directly (mobile shortcut)
@@ -540,8 +549,10 @@ class GameEngine : ViewModel() {
     }
 
     /**
-     * Surface px → world view px for drag routing (same mapping as
-     * [worldTap]: dynamic viewport + pinch scale); null outside the view.
+     * Surface px → interface view px for drag routing (v0.31.35: the pixel
+     * frame's interface layer is never zoom-cropped — GameLoop applies the
+     * world crop inside the frame — so the mapping is the plain dst
+     * stretch); null outside the view.
      */
     private fun viewCoordsAt(x: Float, y: Float): Pair<Int, Int>? {
         val loop = worldLoop ?: return null
@@ -549,11 +560,8 @@ class GameEngine : ViewModel() {
         if (dst.width() <= 0f || dst.height() <= 0f) return null
         val vw = loop.viewWidth
         val vh = loop.viewHeight
-        val z = renderZoom
-        val cw = if (z > 1.01f) vw / z else vw.toFloat()
-        val ch = if (z > 1.01f) vh / z else vh.toFloat()
-        val vx = ((x - dst.left) / dst.width() * cw + (vw - cw) / 2f).toInt()
-        val vy = ((y - dst.top) / dst.height() * ch + (vh - ch) / 2f).toInt()
+        val vx = ((x - dst.left) / dst.width() * vw).toInt()
+        val vy = ((y - dst.top) / dst.height() * vh).toInt()
         return if (vx in 0 until vw && vy in 0 until vh) vx to vy else null
     }
 
@@ -900,6 +908,12 @@ class GameEngine : ViewModel() {
                         val tIter0 = System.nanoTime()
                         val loop0 = worldLoop
                         val z = renderZoom
+                        // v0.31.35: zoom-in (>1) is the loop's in-frame world
+                        // crop (GameLoop.applyWorldZoom) — the interface
+                        // overlay stays pixel-fixed. Keep the loop in sync
+                        // every frame (cheap volatile write; also covers a
+                        // fresh world inheriting the shell's pinch state).
+                        loop0?.renderZoom = if (z > 1.01f) z else 1f
                         // zoom-out enlarges the render window instead of
                         // cropping (more world, same pixels-per-unit); zoom-in
                         // crops at blit time (below). The new size is adopted
@@ -1475,21 +1489,13 @@ class GameEngine : ViewModel() {
         private fun drawWorld(canvas: Canvas, world: Bitmap) {
             val r = LayoutMath.worldView(world.width, world.height, canvas.width, canvas.height, hingeRect?.toLayout())
             val dst = cachedDst(world.width, world.height, r)
-            // pinch render scale: crop the centre of the frame (v0.31.1).
+            // v0.31.35: zoom-in is cropped INSIDE the frame by the render
+            // loop (GameLoop.renderZoom) so the interface overlay (bank
+            // modals) never scales/crops with the world — no blit crop here.
             // Zoom-out (<1) grows the render viewport instead (render loop);
             // no mid-gesture preview — an inset blit read as "the canvas
             // shrinks" and the viewport adoption is now hitch-free (v0.31.5).
-            val z = renderZoom
-            val src: android.graphics.Rect? = if (z > 1.01f) {
-                val cw = (world.width / z).toInt().coerceAtLeast(32)
-                val chh = (world.height / z).toInt().coerceAtLeast(32)
-                val x0 = (world.width - cw) / 2
-                val y0 = (world.height - chh) / 2
-                android.graphics.Rect(x0, y0, x0 + cw, y0 + chh)
-            } else {
-                null
-            }
-            canvas.drawBitmap(world, src, dst, blitPaint)
+            canvas.drawBitmap(world, null, dst, blitPaint)
             worldDst = dst
             val dockTop = dst.bottom.coerceAtMost(canvas.height.toFloat())
             if (dockTop < canvas.height) {

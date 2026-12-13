@@ -1240,6 +1240,44 @@ class GameLoop(
         lastCamLevel = ents.minusedlevel
     }
 
+    /**
+     * The shell's pinch render zoom (v0.31.35, user: "zooming also zooms the
+     * bank interface"). Zoom >1 used to be a centre crop at BLIT time, which
+     * scaled the interface overlay layer (bank modals) along with the 3D
+     * scene; the shell now hands the factor here and crops the WORLD inside
+     * the frame, after the scene/entity passes and before
+     * [drawInterfaceOverlays], so modals stay pixel-fixed like the TS
+     * viewport zoom. Zoom <1 keeps enlarging the render viewport (shell
+     * `setViewport` adoption) — unchanged.
+     */
+    @Volatile var renderZoom = 1f
+
+    private var zoomScratch: IntArray? = null
+
+    /** Nearest centre crop+scale of the world pixels already in [out]. */
+    private fun applyWorldZoom(out: IntArray) {
+        val z = renderZoom
+        if (z <= 1.01f) return
+        val w = viewWidth
+        val h = viewHeight
+        val cw = (w / z).toInt().coerceIn(32, w)
+        val chh = (h / z).toInt().coerceIn(32, h)
+        if (cw == w && chh == h) return
+        val x0 = (w - cw) / 2
+        val y0 = (h - chh) / 2
+        val scratch = zoomScratch?.takeIf { it.size == out.size }
+            ?: IntArray(out.size).also { zoomScratch = it }
+        for (y in 0 until h) {
+            val sy = y0 + (y.toLong() * chh / h).toInt()
+            val rowS = sy * w
+            val rowD = y * w
+            for (x in 0 until w) {
+                scratch[rowD + x] = out[rowS + x0 + (x.toLong() * cw / w).toInt()]
+            }
+        }
+        System.arraycopy(scratch, 0, out, 0, out.size)
+    }
+
     /** Render one frame at the current camera (TS `mainredraw`). */
     fun renderScene(): IntArray? {
         renderBeats.incrementAndGet()
@@ -1271,6 +1309,7 @@ class GameLoop(
                 ents.drawEntities()
             })
             drawOverlays(out, ents)
+            applyWorldZoom(out)
             drawInterfaceOverlays(out)
             var i = 0
             while (i < out.size) {
