@@ -527,6 +527,22 @@ class GameLoop(
         } else {
             -1
         }
+        if (hit.type == rs.lostcity.client377.game.config.ComponentType.TYPE_INV) {
+            // Modal inventories (bank_main:inv) follow the panel rule the
+            // UI already uses for side invs: a tap runs the DEFAULT verb
+            // immediately (panelTap 2115-2120). The label list had no UI
+            // consumer for modal taps, so withdraws silently no-oped
+            // (v0.31.33). Long-press menus for modals remain a TODO.
+            st.pressedCom = hit.id
+            st.pressedSlot = slot
+            if (slot >= 0) {
+                val entries = st.runItemMenuEntries(hit, slot)
+                if (entries.isNotEmpty()) {
+                    st.runItemMenu(hit, slot, defaultItemActionIndex(entries))
+                }
+            }
+            return emptyList()
+        }
         val labels = st.act(hit, slot)
         if (labels != null) st.pressedCom = hit.id
         return labels ?: emptyList()
@@ -1182,7 +1198,7 @@ class GameLoop(
                     InterfaceRenderer.drawInterface(st, it, r[0], r[1], 0, cycle)
                     return@let
                 }
-                InterfaceRenderer.drawInterface(st, it, (viewWidth - it.width) / 2, (viewHeight - it.height) / 2, 0, cycle)
+                InterfaceRenderer.drawInterface(st, it, (viewWidth - it.width) / 2, (viewHeight - it.height) / 2, 0, cycle, topLevel = true)
             }
         }
         mainModalRoot()?.let {
@@ -1195,7 +1211,7 @@ class GameLoop(
                 InterfaceRenderer.drawInterface(st, it, r[0], r[1], 0, cycle)
                 return@let
             }
-            InterfaceRenderer.drawInterface(st, it, (viewWidth - it.width) / 2, (viewHeight - it.height) / 2, 0, cycle)
+            InterfaceRenderer.drawInterface(st, it, (viewWidth - it.width) / 2, (viewHeight - it.height) / 2, 0, cycle, topLevel = true)
         }
         // Chat-console modals ride the chat strip at the world's foot — or the
         // dock panel, when the shell draws the dock (avoids double rendering).

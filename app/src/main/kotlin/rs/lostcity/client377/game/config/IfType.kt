@@ -357,6 +357,18 @@ class IfType {
                 }
             }
 
+            // Parent links second pass: the per-decode link above misses
+            // children whose records come BEFORE their parent in the data
+            // (list[cid] still null then), which broke componentScreen's
+            // ancestor walk — bank_main:inv (5382) lost 5292's offset and
+            // bank taps computed the wrong slot (v0.31.33).
+            for (com in list) {
+                val kids = com?.children ?: continue
+                for (cid in kids) {
+                    list[cid]?.parent = com
+                }
+            }
+
             spriteCache = null
         }
 

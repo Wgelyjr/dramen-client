@@ -34,6 +34,9 @@ class ModelFetcher(
         running = true
         thread = Thread({ run() }, "lc377-model-fetch").apply {
             isDaemon = true
+            setUncaughtExceptionHandler { t, e ->
+                android.util.Log.e("LC377", "model fetch thread ${t.name} died", e)
+            }
             start()
         }
     }
@@ -56,18 +59,20 @@ class ModelFetcher(
                 } catch (_: Exception) {
                     break
                 }
-                if (id >= 0 && id < lists.fileCount(0) && lists.version(0, id) != 0 &&
-                    Model.meta.getOrNull(id) == null
-                ) {
-                    try {
+                try {
+                    if (id >= 0 && id < lists.fileCount(0) && lists.version(0, id) != 0 &&
+                        Model.meta.getOrNull(id) == null
+                    ) {
                         val blob = client.request(0, id)
                         if (blob != null) {
                             Model.unpack(id, LiveMapBuild.decodeBlob(blob))
+                        } else {
+                            android.util.Log.i("LC377", "model $id: no data from file server")
                         }
-                    } catch (e: Exception) {
-                        android.util.Log.i("LC377", "model $id fetch failed: $e")
-                        // miss stays a miss; the entity simply renders without the part
                     }
+                } catch (e: Exception) {
+                    android.util.Log.i("LC377", "model $id fetch failed: $e")
+                    // miss stays a miss; the entity simply renders without the part
                 }
                 // release only after the fetch settled, so concurrent misses while
                 // waiting do not drop the id
@@ -86,6 +91,13 @@ class ModelFetcher(
         synchronized(inflight) {
             if (!inflight.add(id)) return
         }
-        queue.offer(id)
+        // A queue drop (offer can fail) or a skipped fetch (guarded block
+        // below) must not leave the id in inflight: getModelLit does not
+        // cache misses, so every later miss for the same model dedups
+        // against the stale marker and the model never arrives
+        // (bank grid showed no single-coin icon forever, v0.31.33).
+        if (!queue.offer(id)) {
+            synchronized(inflight) { inflight.remove(id) }
+        }
     }
 }

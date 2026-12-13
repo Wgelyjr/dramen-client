@@ -802,8 +802,20 @@ class InterfaceState(
     /** CLOSE_MODAL (TS closeModal). */
     fun sendCloseModal() {
         android.util.Log.i("LC377DBG", "-> CLOSE_MODAL")
-        out(ClientProt.CLOSE_MODAL) ?: return
+        // TS `closeModal` semantics: clear the local ids AND tell the server.
+        // The 2004Scape login welcome screen (IF_OPENFULL inter_313) listens
+        // to NOTHING — its CLICK HERE TO PLAY close button only closes
+        // client-side (teavm closeInterfaces()), so without the local clear
+        // the modal would swallow every tap forever (v0.31.33).
+        if (out(ClientProt.CLOSE_MODAL) == null) return
         flush()
+        sideModalId = -1
+        chatModalId = -1
+        dialogInputOpen = false
+        mainModalId = -1
+        mainOverlayId = -1
+        resumedPauseButton = false
+        revision++
     }
 
     /**
@@ -811,11 +823,31 @@ class InterfaceState(
      * NPC dialogue flow: chatnpc opens a chat modal whose continue button
      * sends RESUME_PAUSEBUTTON once per pause, TS MiniMenuAction.PAUSE_BUTTON).
      */
-    fun resumePauseDialog() {
+    fun resumePauseDialog(comId: Int = -1) {
         if (resumedPauseButton) return
-        sendResumePauseButton()
+        val id = if (comId != -1) comId else continueButtonId()
+        sendResumePauseButton(id)
         resumedPauseButton = true
         revision++
+    }
+
+    /** The open chat modal's BUTTON_CONTINUE component id (engine resume key). */
+    fun continueButtonId(): Int {
+        val id = chatModalId
+        if (id == -1) return -1
+        val root = IfType.list.getOrNull(id) ?: return -1
+        return findContinueButtonId(root)
+    }
+
+    private fun findContinueButtonId(com: IfType): Int {
+        if (com.buttonType == 6) return com.id
+        val kids = com.children ?: return -1
+        for (cid in kids) {
+            val c = IfType.list.getOrNull(cid) ?: continue
+            val f = findContinueButtonId(c)
+            if (f != -1) return f
+        }
+        return -1
     }
 
     /** True when the open chat modal carries a BUTTON_CONTINUE component. */
@@ -837,10 +869,10 @@ class InterfaceState(
     }
 
     /** RESUME_PAUSEBUTTON for the active pause dialog (TS 9696: p2 only). */
-    fun sendResumePauseButton() {
-        android.util.Log.i("LC377DBG", "-> RESUME_PAUSEBUTTON com=$pauseButtonCom")
+    fun sendResumePauseButton(comId: Int = -1) {
+        android.util.Log.i("LC377DBG", "-> RESUME_PAUSEBUTTON com=$comId")
         val pkt = out(ClientProt.RESUME_PAUSEBUTTON) ?: return
-        pkt.p2(pauseButtonCom)
+        pkt.p2(comId)
         flush()
     }
 
@@ -904,7 +936,7 @@ class InterfaceState(
         when (com.buttonType) {
             ButtonType.BUTTON_TARGET -> startTarget(com) // TS TGT_BUTTON (no IF_BUTTON)
             3 -> sendCloseModal() // BUTTON_CLOSE
-            6 -> resumePauseDialog() // BUTTON_CONTINUE (TS PAUSE_BUTTON)
+            6 -> resumePauseDialog(com.id) // BUTTON_CONTINUE: TS 575 p2 = the button's com id
             4 -> { // BUTTON_TOGGLE: xor the script-selected bit
                 val scripts = com.scripts
                 if (scripts != null && scripts.isNotEmpty() && scripts[0] != null && scripts[0]!!.isNotEmpty()) {
@@ -1082,12 +1114,54 @@ class InterfaceState(
      * mouse-loop hover walk + the `over*ComId` bookkeeping).
      */
     fun press(x: Int, y: Int, root: IfType, px: Int, py: Int): IfType? {
-        if (x < px || y < py || x >= px + root.width || y >= py + root.height) {
+        // Root-and-children union bounds: 2004Scape's full-screen interfaces
+        // (IF_OPENFULL inter_313 = the login welcome screen) root at 512x334
+        // but place their children — including the CLICK HERE TO PLAY close
+        // button — below the root's own height, exactly as on the 765x503
+        // 2004 screen. Rejecting at the root rect makes such buttons
+        // un-tappable while the draw layer still shows them (v0.31.33).
+        val span = rootChildSpan(root)
+        if (x < px + span[0] || y < py + span[1] || x >= px + span[2] || y >= py + span[3]) {
             return null
         }
         val com = InterfaceRenderer.hitComponent(root, x, y, px, py, 0)
         pressedCom = com?.id ?: -1
         return com
+    }
+
+    /** Root bounds ∪ direct children bounds (left, top, right, bottom). */
+    fun rootChildSpan(root: IfType): IntArray {
+        var minX = 0
+        var minY = 0
+        var maxX = root.width
+        var maxY = root.height
+        val kids = root.children
+        if (kids != null) {
+            for (i in kids.indices) {
+                val c = IfType.list.getOrNull(kids[i]) ?: continue
+                val cx = (root.childX?.getOrNull(i) ?: 0) + c.x
+                val cy = (root.childY?.getOrNull(i) ?: 0) + c.y
+                // TYPE_INV width/height are slot COLUMNS/ROWS (289 cache),
+                // like hitComponent — the bank grid (8x36) is 427x374 px,
+                // not 8x36 px; treating them as pixels clipped every bank
+                // item out of the topLevel draw span (v0.31.33).
+                val cw = if (c.type == rs.lostcity.client377.game.config.ComponentType.TYPE_INV) {
+                    c.width * (c.marginX + 32)
+                } else {
+                    c.width
+                }
+                val ch = if (c.type == rs.lostcity.client377.game.config.ComponentType.TYPE_INV) {
+                    c.height * (c.marginY + 32)
+                } else {
+                    c.height
+                }
+                if (cx < minX) minX = cx
+                if (cy < minY) minY = cy
+                if (cx + cw > maxX) maxX = cx + cw
+                if (cy + ch > maxY) maxY = cy + ch
+            }
+        }
+        return intArrayOf(minX, minY, maxX, maxY)
     }
 
     /** Last pressed component id (menu actions resolve against it). */
@@ -1114,9 +1188,14 @@ class InterfaceState(
             for (col in 0 until com.width) {
                 var slotX = rootX
                 var slotY = rootY - scrollY
-                slotX += col * (com.marginX + 32) + (com.invBackgroundX?.getOrNull(slot)?.toInt() ?: 0)
-                slotY += row * (com.marginY + 32) + (com.invBackgroundY?.getOrNull(slot)?.toInt() ?: 0)
-                if (x >= slotX && x < slotX + 32 && y >= slotY && y < slotY + 32) {
+                // Cell pitch = sprite + margin (bank_main:inv: 47x38 with
+                // margin 15,6). A 32px window leaves gaps between cells the
+                // eye reads as the slot (tap lands there, deposit misses).
+                val cellW = com.marginX + 32
+                val cellH = com.marginY + 32
+                slotX += col * cellW + (com.invBackgroundX?.getOrNull(slot)?.toInt() ?: 0)
+                slotY += row * cellH + (com.invBackgroundY?.getOrNull(slot)?.toInt() ?: 0)
+                if (x >= slotX && x < slotX + cellW && y >= slotY && y < slotY + cellH) {
                     return if (slot < invType.size) slot else -1
                 }
                 slot++

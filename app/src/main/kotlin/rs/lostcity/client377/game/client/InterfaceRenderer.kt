@@ -197,7 +197,15 @@ object InterfaceRenderer {
             ((b + 130).coerceAtMost(255))
     }
 
-    fun drawInterface(state: InterfaceState, root: IfType, x: Int, y: Int, scrollY: Int, worldCycle: Int) {
+    fun drawInterface(
+        state: InterfaceState,
+        root: IfType,
+        x: Int,
+        y: Int,
+        scrollY: Int,
+        worldCycle: Int,
+        topLevel: Boolean = false,
+    ) {
         if (root.type != ComponentType.TYPE_LAYER || root.children == null) {
             return
         }
@@ -209,7 +217,15 @@ object InterfaceRenderer {
         val top = Pix2D.clipMinY
         val right = Pix2D.clipMaxX
         val bottom = Pix2D.clipMaxY
-        Pix2D.setClipping(x, y, x + root.width, y + root.height)
+        if (topLevel && scrollY == 0) {
+            // Full-screen interface roots (IF_OPENFULL welcome screens) place
+            // children — even the buttons — outside the root's own rect; clip
+            // to the union so they draw and read as the 2004 screen did.
+            val span = state.rootChildSpan(root)
+            Pix2D.setClipping(x + span[0], y + span[1], x + span[2], y + span[3])
+        } else {
+            Pix2D.setClipping(x, y, x + root.width, y + root.height)
+        }
 
         val children = root.children!!
         for (i in children.indices) {
@@ -439,9 +455,26 @@ object InterfaceRenderer {
             if (child.type == ComponentType.TYPE_LAYER) {
                 componentInside(child, x, y, childX, childY, child.scrollPos)?.let { found = it }
             }
-            if (x >= childX && x < childX + child.width && y >= childY && y < childY + child.height &&
-                !child.hide && (child.buttonType != 0 || child.type == ComponentType.TYPE_INV)
+            // TYPE_INV stores slot COLUMNS/ROWS, not pixels (289 cache:
+            // bank_main:inv is 8x36 slots); drawInv paints them
+            // (margin+32) apart, so hit-test the painted grid, not an
+            // 8x36-px rect (bank deposit taps — v0.31.33).
+            val hitW: Int
+            val hitH: Int
+            if (child.type == ComponentType.TYPE_INV) {
+                hitW = child.width * (child.marginX + 32)
+                hitH = child.height * (child.marginY + 32)
+            } else {
+                hitW = child.width
+                hitH = child.height
+            }
+            if (x >= childX && x < childX + hitW && y >= childY && y < childY + hitH &&
+                !child.hide &&
+                (child.buttonType != 0 || child.clientCode != 0 || child.type == ComponentType.TYPE_INV)
             ) {
+                // clientCode != 0: TS `clickInterface` also accepts pure
+                // client-code buttons (the design screen's Accept is client
+                // code 206 with buttonType 0 — v0.31.33).
                 found = child
             }
         }
@@ -474,7 +507,10 @@ object InterfaceRenderer {
                     found = inner
                 }
             }
-            if (x >= childX && x < childX + child.width && y >= childY && y < childY + child.height &&
+            // TYPE_INV width/height are slot counts — see hitComponent.
+            val hovW = if (child.type == ComponentType.TYPE_INV) child.width * (child.marginX + 32) else child.width
+            val hovH = if (child.type == ComponentType.TYPE_INV) child.height * (child.marginY + 32) else child.height
+            if (x >= childX && x < childX + hovW && y >= childY && y < childY + hovH &&
                 !child.hide && child.overLayerId >= 0
             ) {
                 found = child.overLayerId
