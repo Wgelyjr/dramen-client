@@ -127,7 +127,7 @@ class CacheStore(
         }
         withContext(Dispatchers.IO) {
             disk.parentFile?.mkdirs()
-            disk.writeBytes(blob)
+            writeAtomic(disk, blob)
         }
         return gunzipPayload(archive, file, blob)
     }
@@ -184,5 +184,27 @@ class CacheStore(
     fun close() {
         onDemand?.close()
         onDemand = null
+    }
+}
+
+/**
+ * Atomic cache write: the process being killed (force-stop, OOM) halfway
+ * through `writeBytes` used to leave a truncated `map3-*.dat`/jag file that
+ * the next login happily read — poisoned tiles, picking misses and black map
+ * bands that only `pm clear` could undo (device forensics 2026-12-13).
+ * Temp-file + rename never exposes a partial file.
+ */
+fun writeAtomic(file: java.io.File, bytes: ByteArray) {
+    file.parentFile?.mkdirs()
+    val tmp = java.io.File(file.parentFile, file.name + ".tmp")
+    try {
+        java.io.FileOutputStream(tmp).use { it.write(bytes) }
+        if (!tmp.renameTo(file)) {
+            file.delete()
+            if (!tmp.renameTo(file)) throw java.io.IOException("cache rename failed: ${file.name}")
+        }
+    } catch (e: Throwable) {
+        runCatching { tmp.delete() }
+        throw e
     }
 }

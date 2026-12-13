@@ -12,8 +12,8 @@ android {
         applicationId = "rs.lostcity.client377"
         minSdk = 26
         targetSdk = 35
-        versionCode = 101
-        versionName = "0.31.37"
+        versionCode = 102
+        versionName = "0.31.38"
     }
 
     buildTypes {

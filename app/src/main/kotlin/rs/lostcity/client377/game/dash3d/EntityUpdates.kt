@@ -98,6 +98,18 @@ class EntityUpdates(
         }
     }
 
+    /**
+     * Swap to the entity frame of a new centre zone mid-session, straight
+     * from the `RebuildNormal` zone (base = (zone-6)*8). Called by the pump
+     * the instant the centre change is decoded — before any later packet in
+     * the same batch re-anchors positions — mirroring TS mapBuild ordering.
+     */
+    fun rebaseCentreTo(centreZoneX: Int, centreZoneZ: Int) {
+        centreX = centreZoneX
+        centreZ = centreZoneZ
+        rebase((centreZoneX - 6) * 8, (centreZoneZ - 6) * 8)
+    }
+
     /** TS `Client.minusedlevel` — the level the local player stands on. */
     var minusedlevel: Int = 0
 
@@ -120,6 +132,14 @@ class EntityUpdates(
     /** TS `Client.mapBuildBaseX/Z` — tile origin of the built zone. */
     var baseX: Int = 0
     var baseZ: Int = 0
+
+    /**
+     * Centre zone the current [baseX]/[baseZ] frame was built around
+     * (`RebuildNormal` zone; set by GameLoop with the base). Tracked so the
+     * pump can tell a mid-game centre change from a repeat packet.
+     */
+    var centreX: Int = 0
+    var centreZ: Int = 0
 
     /**
      * 289 fork protocol: entity/zone field order and bit variants follow the

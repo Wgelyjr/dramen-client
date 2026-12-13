@@ -71,6 +71,13 @@ class LoginSession private constructor(
 ) {
 
     companion object {
+        /**
+         * Wire opcodes after `Legacy289.outbound` that carry a position:
+         * MOVE_CLICK 155, MOVE_MINIMAPCLICK 236, MOVE_OPCLICK 67. Forensics
+         * for the 289 server-side position warp (docs/android-bugs.md).
+         */
+        private val MOVE_WIRE_OPS = setOf(155, 236, 67)
+
         /** Nine `/crc` ints for the login packet (TS `getJagChecksums`). */
         fun fetchJagChecksum(host: String, secure: Boolean = false): IntArray {
             val scheme = if (secure) "https" else "http"
@@ -292,7 +299,20 @@ class LoginSession private constructor(
 
     fun flushOut() {
         try {
-            if (!outDropped) stream.write(out.data, out.pos)
+            if (!outDropped) {
+                stream.write(out.data, out.pos)
+                // Forensics (v0.31.38): a 289 server-side warp of ktdev to
+                // z+6400 during a zone crossing (docs/android-bugs.md) needs
+                // the exact bytes the engine saw. Move packets are the only
+                // position-carrying client sends, so log those verbatim —
+                // a handful of lines/sec at most, none while idle.
+                if ((out.data[0].toInt() and 0xFF) in MOVE_WIRE_OPS) {
+                    android.util.Log.i(
+                        "LC377WIRE", "out op=${out.data[0].toInt() and 0xFF} " +
+                            out.data.take(minOf(out.pos, 40)).joinToString("") { "%02x".format(it) },
+                    )
+                }
+            }
         } finally {
             if (outLock.isHeldByCurrentThread) outLock.unlock()
         }

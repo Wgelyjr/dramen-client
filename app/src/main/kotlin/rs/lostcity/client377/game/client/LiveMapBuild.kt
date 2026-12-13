@@ -288,9 +288,16 @@ object LiveMapBuild {
             suspend fun square(kind: String, file: Int): ByteArray? {
                 val version = lists.version(3, file)
                 val path = store?.let { java.io.File(it, "map3-$kind-$file-$version.dat") }
-                path?.let { if (it.isFile) return decodeBlob(it.readBytes()) }
+                path?.let {
+                    if (it.isFile) {
+                        // A poisoned cache (truncated/foreign file) must not
+                        // kill the world build — treat it as a cache miss
+                        // and refetch (v0.31.38).
+                        runCatching { decodeBlob(it.readBytes()) }.getOrNull()?.let { blob -> return blob }
+                    }
+                }
                 val raw = client.request(3, file) ?: return null
-                path?.writeBytes(raw)
+                path?.let { rs.lostcity.client377.game.cache.writeAtomic(it, raw) }
                 return decodeBlob(raw)
             }
             for ((x, z) in squaresOf(centreZoneX, centreZoneZ)) {
@@ -443,7 +450,9 @@ object LiveMapBuild {
                 val jobs = batch.map { i ->
                     async(Dispatchers.IO) {
                         try {
-                            client.request(archive, ids[i])?.also { raw -> paths[i]?.writeBytes(raw) }
+                            client.request(archive, ids[i])?.also { raw ->
+                                paths[i]?.let { rs.lostcity.client377.game.cache.writeAtomic(it, raw) }
+                            }
                         } catch (_: Exception) {
                             null
                         }

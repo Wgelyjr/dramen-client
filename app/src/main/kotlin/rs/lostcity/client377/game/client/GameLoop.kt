@@ -1043,12 +1043,26 @@ class GameLoop(
         if (prev != null) {
             prev.retarget(capturedWorld!!, capturedGroundh!!, capturedMapl!!)
         }
+        // Unconditional: the first build too — entities decode at raw
+        // server-local coords, so base must be (centre-6)*8 before any
+        // moveClick adds it back (base 0,0 would send tile-local 54 as an
+        // absolute coord and the engine silently drops every walk).
         ents.rebase((zx - 6) * 8, (zz - 6) * 8)
+        ents.centreX = zx
+        ents.centreZ = zz
         ents.collision = capturedCollision
         entities = ents
         session?.entities = ents
         rs.lostcity.client377.game.dash3d.legacyEntityWire = session?.legacy == true // shared with ClientPlayer
-        loadInterfaceLayer()
+        // TS loads the interface layer once at prepareGame and NEVER on
+        // rebuild. Regenerating InterfaceState per zone (old behaviour)
+        // discarded every tab/inventory/var the server had sent — and the
+        // engine only resends dirty containers, so untouched panels stayed
+        // blank after every zone change (user report, v0.31.38). entities is
+        // the same instance mid-game (retarget), so the state's refs hold.
+        if (ifaces == null) {
+            loadInterfaceLayer()
+        }
         session?.drainStashed(ents)
         centreZoneX = zx
         centreZoneZ = zz

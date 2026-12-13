@@ -117,7 +117,9 @@ class GameSession(val login: LoginSession?) {
 
         when (opcode) {
             ServerProt.REBUILD_NORMAL -> {
+                val p0 = pkt.pos
                 // 377: p2(zoneZ) then p2_alt3(zoneX) (289 order was X,Z)
+                val prevCentre: Pair<Int, Int>? = entities?.let { it.centreX to it.centreZ }
                 if (legacy) {
                     snapshot.zoneX = pkt.g2()
                     snapshot.zoneZ = pkt.g2()
@@ -125,6 +127,27 @@ class GameSession(val login: LoginSession?) {
                     snapshot.zoneZ = pkt.g2()
                     snapshot.zoneX = pkt.g2_alt3()
                 }
+                if (prevCentre != null &&
+                    (snapshot.zoneX != prevCentre.first || snapshot.zoneZ != prevCentre.second)
+                ) {
+                    // TS mapBuild runs inline: the base swaps before any
+                    // later packet decodes. Without this the engine's
+                    // post-rebuild PLAYER_INFO (absolute to the NEW centre,
+                    // same batch) landed on the old base and the view ended
+                    // up thousands of tiles off the built map — black world
+                    // after ladders/level teleports (v0.31.38). The pump
+                    // still holds bytes (rebuildPause) while loadWorld
+                    // fetches the map; a no-op when the centres match.
+                    entities?.rebaseCentreTo(snapshot.zoneX, snapshot.zoneZ)
+                }
+                // v0.31.38 forensics: server-side position warp observed on
+                // :8888 (zone 388,1190 with the player at z 3125) — log the
+                // raw payload so a parse bug and a real packet are told apart.
+                android.util.Log.i(
+                    "LC377WIRE",
+                    "in REBUILD zone=${snapshot.zoneX},${snapshot.zoneZ} " +
+                        "hex=" + pkt.data.copyOfRange(p0, p0 + 4).joinToString("") { "%02x".format(it) },
+                )
                 snapshot.sceneState = 1
             }
 

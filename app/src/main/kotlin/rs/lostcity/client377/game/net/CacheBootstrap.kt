@@ -81,7 +81,7 @@ object CacheBootstrap {
         if (checksum != crc) {
             throw BootstrapException("$name: checksum $checksum != expected $crc")
         }
-        store?.let { it.parentFile?.mkdirs(); it.writeBytes(bytes) }
+        store?.let { rs.lostcity.client377.game.cache.writeAtomic(it, bytes) }
         Master(name, index, crc, JagFile(bytes), bytes.size)
     }
 
