@@ -180,7 +180,10 @@ class DockRenderer {
      * steady-state (reused crop buffer + Bitmap.setPixels).
      */
     fun chatModal(loop: GameLoop): Bitmap? {
-        val f = ChatModalRender.render(loop, 0, boost = true) ?: run {
+        // v0.32.1: boost off — the plate under this crop is now the classic
+        // KHAKI chat panel (light), so the data's own text colours read;
+        // the boost only washes them out (it existed for the dark plate).
+        val f = ChatModalRender.render(loop, 0, boost = false) ?: run {
             chatBm?.takeIf { !it.isRecycled }?.recycle()
             chatBm = null
             return null

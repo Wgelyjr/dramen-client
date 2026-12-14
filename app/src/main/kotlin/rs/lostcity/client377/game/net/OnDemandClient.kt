@@ -82,11 +82,20 @@ class OnDemandClient(
             },
         )
         connected = true
-        while (greetedBytes < GREETING_BYTES) {
-            when (val event = withTimeout(CONNECT_TIMEOUT_MS) { events.receive() }) {
-                is Incoming -> greetedBytes += event.bytes.size
-                is Failed -> throw OnDemandException("connect failed: ${event.error}")
+        try {
+            while (greetedBytes < GREETING_BYTES) {
+                when (val event = withTimeout(CONNECT_TIMEOUT_MS) { events.receive() }) {
+                    is Incoming -> greetedBytes += event.bytes.size
+                    is Failed -> throw OnDemandException("connect failed: ${event.error}")
+                }
             }
+        } catch (_: TimeoutCancellationException) {
+            // v0.32.1: report as a stream failure — TimeoutCancellation
+            // Exception IS a CancellationException, and callers that rethrow
+            // cancellations (sceneJob) died SILENTLY on a slow greeting
+            // (login stall: no scene ever built, no log, no retry).
+            connected = false // the next caller re-connects
+            throw OnDemandException("greeting timeout (${greetedBytes}/$GREETING_BYTES bytes)")
         }
     }
 

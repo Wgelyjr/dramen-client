@@ -770,15 +770,26 @@ class GameEngine : ViewModel() {
         surfaceW = width
         surfaceH = height
         val v = rs.lostcity.client377.shell.fold.LayoutMath.chooseViewport(width, height)
-        targetViewportW = v[0]
-        // #19: the game window runs WORLD_BONUS_ROWS taller than the
-        // screen-aspect fit; the dock takes the leftover band (worldView
-        // follows the bitmap, and GameLoop.setViewport accepts unquantized
-        // heights — verified on device).
-        targetViewportH = v[1] + WORLD_BONUS_ROWS
+        // v0.32.1 (user: "landscape looks stretched"): the wide layout blits
+        // FULL-BLEED (worldView), so the frustum must match the canvas aspect
+        // exactly or the world is drawn sideways-stretched. WORLD_BONUS_ROWS
+        // exists for the PORTRAIT dock band only — adding it in wide broke
+        // the aspect chooseViewport carefully matched (768x364 on 2400x1080:
+        // 5% horizontal stretch). Width stays quantized (visibility-table
+        // cache); height is then exactly the canvas ratio for that width,
+        // measured at the width the loop will actually adopt (it clamps
+        // viewports to 832).
+        val wEff = v[0].coerceAtMost(832)
+        val wide = rs.lostcity.client377.shell.fold.LayoutMath.isWideLayout(width, height)
+        targetViewportW = wEff
+        targetViewportH = if (wide) {
+            Math.round(wEff.toDouble() * height / width).toInt().coerceAtLeast(64)
+        } else {
+            v[1] + WORLD_BONUS_ROWS
+        }
         android.util.Log.i(
             "LC377DBG",
-            "surfaceResized ${width}x$height -> target ${v[0]}x${v[1] + WORLD_BONUS_ROWS}",
+            "surfaceResized ${width}x$height -> target ${targetViewportW}x${targetViewportH}",
         )
     }
     private var worldJob: kotlinx.coroutines.Job? = null
@@ -866,8 +877,17 @@ class GameEngine : ViewModel() {
                     if (!loop.pumpToSpawn()) {
                         throw IllegalStateException("no spawn zone from the server")
                     }
-                    loop.loadWorld()
-                    GameLog.i("LC377", "loadWorld ok")
+                    // v0.32.1: a failed load must not die silently mid-
+                    // "loading zone…" (the 120 s awaitSceneBuilt timeout and
+                    // prefetch faults used to vanish with the coroutine).
+                    try {
+                        loop.loadWorld()
+                        GameLog.i("LC377", "loadWorld ok")
+                    } catch (e: Exception) {
+                        GameLog.e("LC377", "loadWorld failed: ${e.message}", e)
+                        worldStatus.value = "world load failed: ${e.message}"
+                        throw e
+                    }
                 }
                 worldStatus.value = "zone ${loop.centreZoneX},${loop.centreZoneZ}"
                 status.value = EngineStatus.CONNECTED
@@ -2152,11 +2172,11 @@ class GameEngine : ViewModel() {
          */
         private var dlgDst = RectF()
 
-        /** v0.31.36: classic dark plate hugging the dialogue crop. */
+        /** v0.31.36: plate hugging the dialogue crop; v0.32.1 khaki (user). */
         private val dlgPlate = RectF()
-        private val dlgPlatePaint = Paint().apply { color = Color.argb(215, 12, 12, 18) }
+        private val dlgPlatePaint = Paint().apply { color = Color.argb(240, 185, 168, 135) }
         private val dlgPlateEdgePaint = Paint().apply {
-            color = Color.argb(170, 140, 120, 70)
+            color = Color.argb(220, 107, 91, 58)
             style = Paint.Style.STROKE
             strokeWidth = 2f
         }

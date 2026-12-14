@@ -1169,7 +1169,15 @@ class GameLoop(
                         }
                     }
                 } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    // Only the JOB's own cancellation (superseded zone) is
+                    // silent; TimeoutCancellationException (a Cancellation-
+                    // Exception subclass!) is a real failure and must go the
+                    // log+close+retry route (v0.32.1 login-stall fix).
+                    if (e is kotlinx.coroutines.CancellationException &&
+                        e !is kotlinx.coroutines.TimeoutCancellationException
+                    ) {
+                        throw e
+                    }
                     GameLog.e("LC377", "scene fetch $zx,$zz failed; retry in 1 s", e)
                     synchronized(sceneLock) {
                         if (fetchingZone == zx to zz) fetchingZone = null
@@ -1199,7 +1207,9 @@ class GameLoop(
      */
     fun checkSceneBuild() {
         if (sceneState != 1 || building) return
-        val pend = pendingScene ?: return
+        // v0.32.1: "still fetching" past 2 s must also surface (the login
+        // stall logged NOTHING: squares not arrived used to return silently).
+        val pend = pendingScene ?: run { maybeWarnSceneLoad(); return }
         val game = session ?: return
         if (pend.zx != zoneX || pend.zz != zoneZ) {
             // Server already moved the centre again mid-fetch (ladder chain):
@@ -1369,7 +1379,30 @@ class GameLoop(
             // TS prepareGame 927: the login screen stands while every anim
             // frame + npc/idk model arrives; zone loads afterwards only need
             // map squares plus the few loc models this set missed.
-            cacheLists = LiveMapBuild.loginPrefetch(http, base, od(), cacheRoot)
+            // v0.32.1: BEST-EFFORT with a hard cap. TS never blocks the
+            // first zone on these js5 queues — a starved/slow on-demand
+            // service used to hang login silently (per-request timeouts
+            // alone can stretch thousands of misses past any patience,
+            // and the failure logged NOTHING). A missed model is fetched
+            // by the gate/zone load exactly like TS requestDownload.
+            val t0 = System.currentTimeMillis()
+            val r = runCatching {
+                kotlinx.coroutines.withTimeoutOrNull(60_000) {
+                    LiveMapBuild.loginPrefetch(http, base, od(), cacheRoot)
+                }
+            }
+            cacheLists = r.getOrNull()
+            when {
+                r.isFailure -> GameLog.w(
+                    "LC377",
+                    "login prefetch failed (non-fatal): ${r.exceptionOrNull()?.message}",
+                )
+                cacheLists == null -> GameLog.w(
+                    "LC377",
+                    "login prefetch capped at 60 s (non-fatal; zone loads fetch models live)",
+                )
+            }
+            GameLog.i("LC377", "login prefetch ${System.currentTimeMillis() - t0} ms (lists=${cacheLists != null})")
         }
         cacheLists?.let { ensureFetcher(it) }
         beginSceneLoad(zoneX, zoneZ)
@@ -1539,6 +1572,12 @@ class GameLoop(
         cyclePhase = "cycle:scene"
         if (sceneState == 1) {
             checkSceneBuild()
+            // v0.32.1 self-heal: a fetch that died with its retry armed for
+            // a zone the server already left would strand sceneState==1
+            // forever (nothing re-arms) — re-arm on the live centre.
+            if (sceneState == 1 && pendingScene == null && fetchingZone == null) {
+                beginSceneLoad()
+            }
         } else if (sceneState == 2 && zoneChanged()) {
             beginSceneLoad()
         }
@@ -1738,43 +1777,62 @@ class GameLoop(
         val chatY = viewHeight - Panel.CHAT_H
         val chatModal = if (dockOwnsChatModal) null else chatRoot()
         if (chatModal != null) {
-            if (st.legacy) {
+            val (anchX, anchY) = if (st.legacy) {
                 // 2004 dialog: anchored to its chat-box coordinates (measured
                 // child block, centered + bottom-anchored), never off-screen.
                 val r = legacyChatRect(chatModal)
-                // The fork composites the modal over the chatback panel —
-                // without it the option text floats on the world map.
-                var minX = Int.MAX_VALUE
-                var maxX = 0
-                var maxY = 0
-                val ks = chatModal.children
-                if (ks != null) {
-                    for (i in ks.indices) {
-                        val c = rs.lostcity.client377.game.config.IfType.list.getOrNull(ks[i]) ?: continue
-                        val cx = (chatModal.childX?.getOrNull(i) ?: 0) + c.x
-                        val cy = (chatModal.childY?.getOrNull(i) ?: 0) + c.y
-                        if (cx < minX) minX = cx
-                        if (cx + c.width > maxX) maxX = cx + c.width
-                        if (cy + c.height > maxY) maxY = cy + c.height
-                    }
-                }
-                if (minX <= maxX) {
-                    val pad = 10
-                    rs.lostcity.client377.game.graphics.Pix2D.fillRect(
-                        r[0] + minX - pad, r[1] - pad / 2,
-                        (maxX - minX) + pad * 2, maxY + pad,
-                        0x25266B,
-                    )
-                    rs.lostcity.client377.game.graphics.Pix2D.drawRect(
-                        r[0] + minX - pad, r[1] - pad / 2,
-                        (maxX - minX) + pad * 2, maxY + pad,
-                        0x0A0A2A,
-                    )
-                }
-                InterfaceRenderer.drawInterface(st, chatModal, r[0], r[1], 0, cycle)
+                r[0] to r[1]
             } else {
-                InterfaceRenderer.drawInterface(st, chatModal, (viewWidth - chatModal.width) / 2, (chatY - chatModal.height).coerceAtLeast(0), 0, cycle)
+                (viewWidth - chatModal.width) / 2 to (chatY - chatModal.height).coerceAtLeast(0)
             }
+            // v0.32.1 (user: "dialogue background should be khaki"): the
+            // fork draws the modal over the classic khaki `chatback` chat
+            // panel (TS 11697 plotSprite) — without it the option text
+            // floats on the world map. Both modes get it now: the plate
+            // hugs the painted child block (name + head + speech lines).
+            var minX = Int.MAX_VALUE
+            var minY = Int.MAX_VALUE
+            var maxX = -1
+            var maxY = 0
+            val ks = chatModal.children
+            if (ks != null) {
+                for (i in ks.indices) {
+                    val c = rs.lostcity.client377.game.config.IfType.list.getOrNull(ks[i]) ?: continue
+                    val cx = (chatModal.childX?.getOrNull(i) ?: 0) + c.x
+                    val cy = (chatModal.childY?.getOrNull(i) ?: 0) + c.y
+                    if (cx < minX) minX = cx
+                    if (cy < minY) minY = cy
+                    if (cx + c.width > maxX) maxX = cx + c.width
+                    if (cy + c.height > maxY) maxY = cy + c.height
+                }
+            }
+            if (minX <= maxX && minY <= maxY) {
+                val pad = 10
+                val plateL = anchX + minX - pad
+                val plateT = anchY + minY - pad
+                val plateW = (maxX - minX) + pad * 2
+                val plateH = (maxY - minY) + pad * 2
+                rs.lostcity.client377.game.graphics.Pix2D.fillRect(
+                    plateL, plateT, plateW, plateH, 0xB9A887,
+                )
+                st.chatBack?.let { back ->
+                    val px = rs.lostcity.client377.game.graphics.Pix2D
+                    val sx1 = px.clipMinX
+                    val sy1 = px.clipMinY
+                    val sx2 = px.clipMaxX
+                    val sy2 = px.clipMaxY
+                    px.setClipping(plateL, plateT, plateL + plateW, plateT + plateH)
+                    back.plotSprite(
+                        plateL + (plateW - back.owi) / 2,
+                        plateT + (plateH - back.ohi) / 2,
+                    )
+                    px.setClipping(sx1, sy1, sx2, sy2)
+                }
+                rs.lostcity.client377.game.graphics.Pix2D.drawRect(
+                    plateL, plateT, plateW, plateH, 0x6B5B3A,
+                )
+            }
+            InterfaceRenderer.drawInterface(st, chatModal, anchX, anchY, 0, cycle)
         }
         // (the tutorial overlay, st.tutComId, rides the dock content box —
         // GameEngine.drawUiDock via DockRenderer.panel)
