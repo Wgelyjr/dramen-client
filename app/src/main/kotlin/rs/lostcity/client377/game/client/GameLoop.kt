@@ -204,6 +204,20 @@ class GameLoop(
     /** Per-level collision maps of the built zone (walk routing). */
     private var collision: Array<rs.lostcity.client377.game.dash3d.CollisionMap?>? = null
 
+    /**
+     * Zone base the CURRENT [world]/[mapl]/[collision] arrays belong to,
+     * written by [loadWorld] after the arrays swap in (volatile so the
+     * render loop cannot pair them with an older write). The pump rebases
+     * `entities.baseX/Z` the moment RebuildNormal decodes, seconds before
+     * loadWorld replaces the arrays; without this pairing the render loop
+     * rebuilt the minimap raster from the OLD zone's arrays labeled with
+     * the NEW base, and MiniMap's (level, base) key then locked that
+     * mislabeled raster in — the user's "map content offset under the dot"
+     * (v0.31.40).
+     */
+    @Volatile private var mapBaseX = Int.MIN_VALUE
+    @Volatile private var mapBaseZ = Int.MIN_VALUE
+
     /** TS minimap pipeline (raster + dots), frame published for the shell. */
     val miniMap = MiniMap()
 
@@ -1032,6 +1046,11 @@ class GameLoop(
         groundh = capturedGroundh
         mapl = capturedMapl
         collision = capturedCollision
+        // Publish the arrays' base LAST (volatile): the minimap pass only
+        // trusts ents.baseX/Z once it matches, so it cannot label a raster
+        // built from these arrays with a base they do not cover.
+        mapBaseX = (zx - 6) * 8
+        mapBaseZ = (zz - 6) * 8
         // live model-on-demand: composition misses enqueue, the fetch thread
         // resolves them between frames (TS does this inline on the js5 socket)
         result.lists?.let { lists ->
@@ -1361,7 +1380,13 @@ class GameLoop(
             // over the world's top-left corner)
             val mw = world
             val mp = mapl
-            if (mw != null && mp != null) {
+            if (mw != null && mp != null && ents.baseX == mapBaseX && ents.baseZ == mapBaseZ) {
+                // Base/arrays pairing: during a zone change the pump has
+                // already swapped ents.baseX/Z but loadWorld has not
+                // replaced the arrays yet — building now would lock the
+                // old zone's content under the new base (offset raster).
+                // Skipping freezes the dial for the load window, like TS's
+                // synchronous mapBuild; the next frame rebuilds correctly.
                 miniMap.ensureBuilt(mw, mp, ents.minusedlevel, ents.baseX, ents.baseZ, collision)
                 miniMap.draw(ents, yaw)
                 miniDrawn = true
