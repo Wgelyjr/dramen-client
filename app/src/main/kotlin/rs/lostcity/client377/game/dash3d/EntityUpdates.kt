@@ -76,6 +76,11 @@ class EntityUpdates(
         baseX = newBaseX
         baseZ = newBaseZ
         if (g == 0 && h == 0) return
+        // TS RebuildNormal: the destination flag rides with the plane (tiles).
+        if (minimapFlagX != 0) {
+            minimapFlagX -= g
+            minimapFlagZ -= h
+        }
         synchronized(this) {
             for (i in npc.indices) {
                 val e = npc[i] ?: continue
@@ -112,6 +117,16 @@ class EntityUpdates(
 
     /** TS `Client.minusedlevel` — the level the local player stands on. */
     var minusedlevel: Int = 0
+
+    /**
+     * TS `Client.minimapFlagX/Z`: the red destination flag drawn on the
+     * minimap (mapmarker sprite 0). BuildArea-plane TILE coords, 0 = off
+     * (TS sentinel). Written from the MoveClick packet (route[0], TS 6110),
+     * shifted with the base on every rebase (TS 7317) and cleared when the
+     * local player reaches it (TS addPlayers `x >> 7 === flagX`, 4415).
+     */
+    var minimapFlagX = 0
+    var minimapFlagZ = 0
 
     /**
      * TS `Client.hintType/Npc/Player/TileX/TileZ/Height/Offset*`: the quest
@@ -1087,6 +1102,15 @@ class EntityUpdates(
     /** One client cycle (TS gameLoop calls `movePlayers`/`moveNpcs` per cycle). */
     fun cycle() {
         loopCycle++
+        // TS addPlayers head: the destination flag clears once the player
+        // stands on the flagged tile.
+        if (minimapFlagX != 0 &&
+            localPlayer.x shr 7 == minimapFlagX &&
+            localPlayer.z shr 7 == minimapFlagZ
+        ) {
+            minimapFlagX = 0
+            minimapFlagZ = 0
+        }
         // animated locs (torches, doors…) read the same clock through
         // `ClientLocAnim.loopCycle` (TS `Client.loopCycle`)
         ClientLocAnim.loopCycle = loopCycle

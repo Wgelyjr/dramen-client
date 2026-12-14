@@ -1740,6 +1740,9 @@ class Model : ModelSource() {
 
         var meta: Array<ModelMetadata?> = arrayOfNulls(0)
 
+        /** One-shot log guard for the missing-normals hardening below. */
+        private var skippedNormalsNoPn = false
+
         /** TS `Model.copyForAnim` — mutable copy for the build/anim chain. */
         fun copyForAnim(src: Model, shareColours: Boolean, shareAlpha: Boolean, shareVertices: Boolean): Model {
             val model = Model()
@@ -1827,16 +1830,29 @@ class Model : ModelSource() {
                     for (f in 0 until model.numFaces) model.faceRenderType!![f] = rt[f]
                 }
 
-                model.pointNormal = arrayOfNulls(model.numPoints)
-                for (v in 0 until model.numPoints) {
-                    val normal = PointNormal().also { model.pointNormal!![v] = it }
-                    val original = src.pointNormal!![v]!!
-                    normal.x = original.x
-                    normal.y = original.y
-                    normal.z = original.z
-                    normal.w = original.w
+                // v0.31.41 hardening: a sharelight/hill-skew loc cached without
+                // vertex normals (engine-377 loc data; TS would throw here and
+                // freeze the whole frame forever) — copy without them instead of
+                // killing the render loop (device 2026-12-13 Edgeville respawn).
+                val srcNormals = src.pointNormal
+                if (srcNormals == null) {
+                    if (!skippedNormalsNoPn) {
+                        skippedNormalsNoPn = true
+                        android.util.Log.w("LC377", "hillSkewCopy: src has no pointNormal, skipping vertex-normal copy")
+                    }
+                    model.sharedPointNormal = src.sharedPointNormal
+                } else {
+                    model.pointNormal = arrayOfNulls(model.numPoints)
+                    for (v in 0 until model.numPoints) {
+                        val normal = PointNormal().also { model.pointNormal!![v] = it }
+                        val original = srcNormals[v] ?: PointNormal()
+                        normal.x = original.x
+                        normal.y = original.y
+                        normal.z = original.z
+                        normal.w = original.w
+                    }
+                    model.sharedPointNormal = src.sharedPointNormal
                 }
-                model.sharedPointNormal = src.sharedPointNormal
             } else {
                 model.faceColourA = src.faceColourA
                 model.faceColourB = src.faceColourB

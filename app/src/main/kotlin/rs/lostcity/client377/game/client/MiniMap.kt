@@ -29,8 +29,9 @@ import kotlin.random.Random
  * the bezel so the shell can float it over the world.
  *
  * Not ported (their 289 features do not exist client-side yet): the
- * minimap walk flag dot (no MINIMAP_STATE/flag packets), friend-list dots
- * (no friend server), and off-disc hint arrows (needs `mapedge`).
+ * friend-list dots (no friend server) and off-disc hint arrows (needs
+ * `mapedge`). The RED DESTINATION FLAG (`minimapFlagX/Z`, sprite
+ * `mapmarker` 0) IS ported — it is purely client-side, set on MoveClick.
  */
 class MiniMap {
     var mapback: Pix8? = null
@@ -40,6 +41,9 @@ class MiniMap {
     private var mapdots2: Pix32? = null // map-flagged npcs
     private var mapdots3: Pix32? = null // players
     private var mapdots4: Pix32? = null // friends/allies
+
+    /** TS `mapmarker1` (`media` jag, group `mapmarker` index 0): red flag. */
+    private var mapmarker1: Pix32? = null
     private val mapscenes = arrayOfNulls<Pix8>(100)
     private val mapfunctions = arrayOfNulls<Pix32>(100)
 
@@ -77,6 +81,7 @@ class MiniMap {
         runCatching { mapdots2 = Pix32.depack(media, "mapdots", 1) }
         runCatching { mapdots3 = Pix32.depack(media, "mapdots", 2) }
         runCatching { mapdots4 = Pix32.depack(media, "mapdots", 3) }
+        runCatching { mapmarker1 = Pix32.depack(media, "mapmarker", 0) }
         for (i in mapscenes.indices) {
             runCatching { mapscenes[i] = Pix8.depack(media, "mapscene", i) }
         }
@@ -406,6 +411,16 @@ class MiniMap {
                 (player.z / 32) - lpz,
                 if (ally) mapdots4 else mapdots3,
                 (player.x / 32) - lpx,
+                angle,
+            )
+        }
+
+        // TS 11958: red destination flag (mapmarker 0) over the walk target.
+        if (ents.minimapFlagX != 0) {
+            drawDot(
+                (ents.minimapFlagZ * 4) + 2 - lpz,
+                mapmarker1,
+                (ents.minimapFlagX * 4) + 2 - lpx,
                 angle,
             )
         }

@@ -390,6 +390,31 @@ class GameLoop(
     /** Any open script dialog (numeric count or pause-continue): one click. */
     fun resumeDialogClick(): Boolean = resumeCountDialog() || resumePauseDialog()
 
+    /**
+     * True when *world-viewport* coords (ix, iy) land inside the chat
+     * window the dialogue draws in. v0.31.41 (user rule): the dialogue
+     * captures click-to-continue ONLY where it draws — the shell gates
+     * [resumeDialogClick] behind this. Mirrors the chat-strip geometry of
+     * [interfaceTap]; false while the shell docks the modal over its own
+     * band (the shell checks its band rect instead — `dockOwnsChatModal`).
+     */
+    fun chatWindowHit(ix: Int, iy: Int): Boolean {
+        val st = ifaces ?: return false
+        if (dockOwnsChatModal) return false
+        val root = chatRoot() ?: return false
+        val ox: Int
+        val oy: Int
+        if (st.legacy && st.chatModalId != -1) {
+            val r = legacyChatRect(root)
+            ox = r[0]
+            oy = r[1]
+        } else {
+            ox = (viewWidth - root.width) / 2
+            oy = (viewHeight - Panel.CHAT_H - root.height).coerceAtLeast(0)
+        }
+        return ix in ox until ox + root.width && iy in oy until oy + root.height
+    }
+
     fun interfaceTap(x: Int, y: Int): List<String>? {
         val st = ifaces ?: return null
         mainModalRoot()?.let { root ->
@@ -2696,6 +2721,14 @@ class GameLoop(
         var idx = length - 1
         val startX = walker.resultX[idx]
         val startZ = walker.resultZ[idx]
+
+        if (packet == ClientProt.MOVE_GAMECLICK) {
+            // TS `sendMoveClick` (6110): the red destination flag rides on
+            // route[0] (the goal tile after approach adjustment); OPCLICK
+            // interactions never touch it.
+            ents.minimapFlagX = walker.resultX[0]
+            ents.minimapFlagZ = walker.resultZ[0]
+        }
 
         android.util.Log.i(
             "LC377DBG",

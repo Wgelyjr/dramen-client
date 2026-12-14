@@ -76,7 +76,11 @@ class GameEngine : ViewModel() {
     val input = InputAdapter(
         onLeftClick = { x, y ->
             stats.value = stats.value.copy(taps = stats.value.taps + 1)
-            noteTouch(x, y, null)
+            // v0.31.41 (user: "droplet should not show when minimap is
+            // tapped"): the generic touch ring is a WORLD-tap affordance;
+            // suppress it (and the minimap's own "Walk here" one) when the
+            // press lands on the minimap widget.
+            if (minimapRect?.contains(x, y) != true) noteTouch(x, y, null)
             val menu = worldMenu
             val dmenu = dockMenu
             if (menu.isNotEmpty()) {
@@ -123,15 +127,16 @@ class GameEngine : ViewModel() {
                     // the box falls through to click-to-continue.
                     if (dlgChatTap(x, y)) {
                         noteTouch(x, y, "Dialog option")
+                    } else if (dialogAt(x, y)) {
+                        // click-to-continue, but ONLY inside the chat window
+                        // the dialogue draws in (v0.31.41 user rule; TS modals
+                        // own their own rect, never the whole screen).
+                        if (loop?.resumeDialogClick() != true) worldTap(x, y, long = false)
                     } else {
-                        // click-to-continue wins over walking while a script dialog
-                        // is open (TS resume_p_countdialog on click)
-                        val resumed = loop?.resumeDialogClick() ?: false
-                        if (loop == null || !resumed) {
-                            // a tap on the live world walks there (TS click→tryMove→
-                            // MOVE_GAMECLICK) through the world letterbox rect
-                            worldTap(x, y, long = false)
-                        }
+                        // Outside the dialogue's window: a tap on the live
+                        // world walks (TS click→tryMove→MOVE_GAMECLICK)
+                        // through the world letterbox rect.
+                        worldTap(x, y, long = false)
                     }
                 }
             }
@@ -484,7 +489,8 @@ class GameEngine : ViewModel() {
         val loop = worldLoop ?: return true
         val sx = (x - r.left) * rs.lostcity.client377.game.client.MiniMap.FRAME_W / r.width()
         val sy = (y - r.top) * rs.lostcity.client377.game.client.MiniMap.FRAME_H / r.height()
-        if (loop.ifaces?.targetMode != true) noteTouch(x, y, "Walk here")
+        // v0.31.41: no droplet here — the red destination flag on the dial
+        // (and the walk itself) is the feedback for a minimap tap.
         scope.launch(kotlinx.coroutines.Dispatchers.Default) { loop.minimapTap(sx, sy) }
         return true
     }
@@ -1207,6 +1213,24 @@ class GameEngine : ViewModel() {
 
     /** Dialogue tap on the docked chat box; hit state lives in RenderThread. */
     private fun dlgChatTap(x: Float, y: Float): Boolean = renderThread?.dlgChatTap(x, y) ?: false
+
+    /**
+     * True when (x, y) lands inside the chat window a dialogue draws in
+     * (v0.31.41 user rule: "dialogue should only capture input from the
+     * chat window it occupies"). Covers both compositors: the shell's
+     * chat-BAND overlay (`dlgHit`) and the world-drawn chat strip (wide
+     * layout / undocked — `GameLoop.chatWindowHit`, same rect the
+     * interface tap pass uses).
+     */
+    private fun dialogAt(x: Float, y: Float): Boolean {
+        if (renderThread?.dlgHitContains(x, y) == true) return true
+        val loop = worldLoop ?: return false
+        val dst = worldDst ?: return false
+        if (dst.width() <= 0f || dst.height() <= 0f || !dst.contains(x, y)) return false
+        val ix = ((x - dst.left) / dst.width() * loop.viewWidth).toInt()
+        val iy = ((y - dst.top) / dst.height() * loop.viewHeight).toInt()
+        return loop.chatWindowHit(ix, iy)
+    }
     @Volatile private var renderingPaused = false
 
     fun probeWorld(server: String) {
@@ -1593,11 +1617,11 @@ class GameEngine : ViewModel() {
                 rs.lostcity.client377.game.client.MiniMap.FRAME_H,
             )
             val isWide = rs.lostcity.client377.shell.fold.LayoutMath.isWideLayout(canvas.width, canvas.height)
-            // v0.31.36 (user: "the minimap needs to be bigger"): ~55% larger
-            // dial than v0.31.27's halving (0.1225/0.09 → 0.19/0.14) — big
-            // enough that the click-to-walk target is a comfortable thumb
-            // tap; tap routing scales with the rect, so navigation follows.
-            val mw = canvas.width * (if (isWide) MINIMAP_WIDE else 0.19f)
+            // v0.31.41 (user: "minimap ~50% larger diameter"): 0.19→0.285
+            // portrait, 0.14→0.21 wide. Tap routing scales with the rect,
+            // so navigation follows; the compass now sits fully inside the
+            // clip too (below), so the widget reads as disc + compass.
+            val mw = canvas.width * (if (isWide) MINIMAP_WIDE else MINIMAP_PORTRAIT)
             val mh = mw * rs.lostcity.client377.game.client.MiniMap.FRAME_H /
                 rs.lostcity.client377.game.client.MiniMap.FRAME_W
             // v0.31.27 (user): TOP-RIGHT in every config. Dodge the display
@@ -1611,9 +1635,18 @@ class GameEngine : ViewModel() {
             // Circular viewport (user-approved look): the shell clips the
             // widget to the dial oval — the disc floats over the world
             // without the stone bezel/compass-square skirt.
+            // v0.31.41 (user: "compass section truncated"): the oval alone
+            // chopped the compass square riding the frame's top-left corner
+            // (frame px 0..33). Clip = disc oval (frame 25..171 × 5..156)
+            // UNION that compass square, so both read whole.
             val sc = canvas.save()
+            val fw = rs.lostcity.client377.game.client.MiniMap.FRAME_W.toFloat()
+            val fh = rs.lostcity.client377.game.client.MiniMap.FRAME_H.toFloat()
+            fun fx(v: Int) = ox + mw * v / fw
+            fun fy(v: Int) = oy + mh * v / fh
             miniClipPath.reset()
-            miniClipPath.addOval(ox, oy, ox + mw, oy + mh, android.graphics.Path.Direction.CW)
+            miniClipPath.addOval(fx(25), fy(5), fx(171), fy(156), android.graphics.Path.Direction.CW)
+            miniClipPath.addRect(fx(0), fy(0), fx(34), fy(33), android.graphics.Path.Direction.CW)
             canvas.clipPath(miniClipPath)
             canvas.drawBitmap(bm, null, r, blitPaint)
             canvas.restoreToCount(sc)
@@ -2184,6 +2217,9 @@ class GameEngine : ViewModel() {
             return loop.chatModalTap(lx, ly)
         }
 
+        /** True when (x, y) is inside the composited chat-BAND rect. */
+        fun dlgHitContains(x: Float, y: Float): Boolean = dlgHit?.contains(x, y) == true
+
         private fun drawChatOverlay(canvas: Canvas, dst: RectF, suppressLines: Boolean = false, asBand: Boolean = false) {
             val lines = worldLoop?.chatLines(5) ?: return
             if (lines.isEmpty()) return
@@ -2270,7 +2306,10 @@ class GameEngine : ViewModel() {
         const val LOGOUT_TAB = 10 // was logout panel — disconnects to the title
 
         /** Minimap width as a fraction of the canvas (slimmer on wide screens). */
-        const val MINIMAP_WIDE = 0.14f
+        const val MINIMAP_WIDE = 0.21f
+
+        /** …portrait dial (both v0.31.41, user's +50% ask). */
+        const val MINIMAP_PORTRAIT = 0.285f
 
         /** RS colour tags (`@red@`) stripped for canvas text. */
         private val TAG_COLOUR = Regex("@[a-z0-9]{3}@")
