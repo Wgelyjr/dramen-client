@@ -13,6 +13,7 @@ import rs.lostcity.client377.game.dash3d.World
 import rs.lostcity.client377.game.net.GameSession
 import rs.lostcity.client377.game.net.LoginResult
 import rs.lostcity.client377.game.net.LoginSession
+import rs.lostcity.client377.game.net.OnDemandClient
 
 /**
  * The client world-loop spine (plan phase 3→4): log in, read the spawn zone
@@ -51,8 +52,10 @@ class GameLoop(
     private var session: GameSession? = null
 
     /**
-     * Freeze/unfreeze the network pump (used across zone rebuilds — see
-     * `GameSession.rebuildPause`; only meaningful once a session exists).
+     * Freeze/unfreeze the network pump. Since v0.32.0 the live path NEVER
+     * pauses (TS never pauses: REBUILD rebases in place and the scene gate
+     * waits without blocking the pump); kept for the rebase regression
+     * harness, which drives a rebuild mid-batch on purpose.
      */
     fun setPumpPaused(paused: Boolean) {
         session?.rebuildPause = paused
@@ -1048,78 +1051,337 @@ class GameLoop(
         return zoneX != 0 || zoneZ != 0
     }
 
-    /** Build (or rebuild) the world for the current centre zone. */
-    suspend fun loadWorld(): LiveBuildResult {
-        val zx = zoneX
-        val zz = zoneZ
-        var capturedWorld: World? = null
-        var capturedGroundh: Array<Array<IntArray>>? = null
-        var capturedMapl: Array<Array<ByteArray>>? = null
-        var capturedCollision: Array<rs.lostcity.client377.game.dash3d.CollisionMap?>? = null
-        val result = LiveMapBuild.fetchAndBuild(
-            http, base, wsUrl, zx, zz,
-            store = cacheRoot,
-            worldOut = { w, g -> capturedWorld = w; capturedGroundh = g },
-            maplOut = { m -> capturedMapl = m },
-            collisionOut = { c -> capturedCollision = c },
-            prefetchAnims = true,
-        )
-        if (headicons[2] == null) {
-            headicons = LiveMapBuild.loadHeadicons(http, base, cacheRoot)
+    // ---- TS scene streaming state machine (v0.32.0 chunk-loading port) ----
+
+    /**
+     * TS `Client.sceneState`: 0 = never built, 1 = loading (OLD world keeps
+     * rendering, pump stays live), 2 = built. TS sets 1 in the
+     * `RebuildNormal` handler (7174) and 2 in `checkScene` right before the
+     * synchronous `mapBuild` (5363) — the same transitions [beginSceneLoad]
+     * and [checkSceneBuild] implement here.
+     */
+    @Volatile var sceneState = 0
+        private set
+
+    /** A fetched-but-not-yet-built centre zone (TS: mapBuild* arrays filled). */
+    private class PendingScene(
+        val zx: Int,
+        val zz: Int,
+        val land: Map<Pair<Int, Int>, ByteArray>,
+        val loc: Map<Pair<Int, Int>, ByteArray>,
+        val lists: LiveMapBuild.CacheLists,
+    )
+
+    @Volatile private var pendingScene: PendingScene? = null
+    private var sceneJob: kotlinx.coroutines.Job? = null
+    private var fetchingZone: Pair<Int, Int>? = null
+    private val sceneLock = Any()
+    private var cacheLists: LiveMapBuild.CacheLists? = null
+
+    /**
+     * The session's ONE on-demand channel (TS keeps a single js5 socket for
+     * the whole session — v0.31.x opened and closed one per zone build).
+     */
+    private var od: OnDemandClient? = null
+    private val sceneScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob(),
+    )
+    @Volatile private var sceneLoadStartMs = 0L
+    private var sceneLoadWarned = false
+    private var loginPrefetchDone = false
+    @Volatile private var building = false
+    private var fetcherProvider: rs.lostcity.client377.game.dash3d.OnDemandProvider? = null
+    private var lastBuild: LiveBuildResult? = null
+
+    /** Persistent on-demand channel, reconnecting once per dead socket. */
+    private suspend fun od(): OnDemandClient {
+        od?.let { existing ->
+            val ok = runCatching { existing.connect() }.isSuccess
+            if (ok) return existing
+            runCatching { existing.close() }
         }
-        world = capturedWorld
-        groundh = capturedGroundh
-        mapl = capturedMapl
-        collision = capturedCollision
+        val c = OnDemandClient(http, wsUrl) { msg -> GameLog.i("LC377OD", msg) }
+        od = c
+        c.connect()
+        return c
+    }
+
+    /** Model.meta must cover the id space before any unpack (TS `Model.init`). */
+    private fun ensureModelMetaSized() {
+        if (rs.lostcity.client377.game.dash3d.Model.meta.size < ModelFetcher.MAX_META) {
+            rs.lostcity.client377.game.dash3d.Model.meta =
+                rs.lostcity.client377.game.dash3d.Model.meta.copyOf(ModelFetcher.MAX_META)
+        }
+    }
+
+    /** Create the live model fetcher once; it rides the persistent channel. */
+    private fun ensureFetcher(lists: LiveMapBuild.CacheLists) {
+        if (fetcher != null) return
+        val client = od ?: return
+        val f = ModelFetcher(client, lists.lists, cacheRoot)
+        f.start()
+        fetcher = f
+        fetcherProvider = object : rs.lostcity.client377.game.dash3d.OnDemandProvider {
+            override fun requestModel(id: Int) = f.enqueue(id)
+        }
+        rs.lostcity.client377.game.dash3d.Model.provider = fetcherProvider
+    }
+
+    /**
+     * TS `RebuildNormal` (Client.ts 7174): record the new centre, keep the
+     * OLD world on screen and the pump LIVE, and fetch the new squares in
+     * the background; [checkSceneBuild] — the `checkScene` port — builds
+     * them the moment everything has arrived. Idempotent per zone; a zone
+     * change while a fetch runs supersedes it (TS: RebuildNormal simply
+     * overwrites the mapBuild centre and re-requests).
+     */
+    fun beginSceneLoad(zx: Int = zoneX, zz: Int = zoneZ) {
+        synchronized(sceneLock) {
+            if ((zx == 0 && zz == 0) || session == null) return
+            val pend = pendingScene
+            if (sceneState == 1 &&
+                ((pend?.zx == zx && pend.zz == zz) || fetchingZone == zx to zz)
+            ) {
+                return
+            }
+            sceneJob?.cancel()
+            pendingScene = null
+            sceneState = 1 // TS sceneState = 1
+            sceneLoadStartMs = System.currentTimeMillis()
+            sceneLoadWarned = false
+            fetchingZone = zx to zz
+            sceneJob = sceneScope.launch {
+                try {
+                    val lists = cacheLists
+                        ?: LiveMapBuild.fetchLists(http, base, cacheRoot).also { cacheLists = it }
+                    // The fetcher + provider must exist BEFORE the gate runs:
+                    // checkLocations requests loc model misses through
+                    // `Model.requestDownload` (TS fires js5 requests inside).
+                    val client = od()
+                    ensureFetcher(lists)
+                    val (land, loc) = LiveMapBuild.fetchSquares(
+                        client, lists.lists, lists.mapIndex, cacheRoot, zx, zz,
+                    )
+                    synchronized(sceneLock) {
+                        if (fetchingZone == zx to zz) {
+                            pendingScene = PendingScene(zx, zz, land, loc, lists)
+                            fetchingZone = null
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    GameLog.e("LC377", "scene fetch $zx,$zz failed; retry in 1 s", e)
+                    synchronized(sceneLock) {
+                        if (fetchingZone == zx to zz) fetchingZone = null
+                    }
+                    // channel state unknown after a failed fetch: next attempt reconnects
+                    runCatching { od?.close() }
+                    od = null
+                    if (sceneState == 1) {
+                        sceneScope.launch {
+                            kotlinx.coroutines.delay(1_000)
+                            if (sceneState == 1 && zoneX == zx && zoneZ == zz) beginSceneLoad(zx, zz)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * TS `Client.checkScene` (5330) — the non-blocking gate, once per cycle
+     * while [sceneState] is 1: squares arrived, every loc's models unpacked
+     * (misses requested on the way through the fetcher), and the
+     * post-rebuild `PLAYER_INFO` anchored. All true → synchronous
+     * `runBuild` (TS `mapBuild`: a one-frame hitch, NOT a pump-freeze wall)
+     * + `MAP_BUILD_COMPLETE` (opcode 6 — engine-377 declares it with no
+     * handler, so sending it is inert but TS-faithful).
+     */
+    fun checkSceneBuild() {
+        if (sceneState != 1 || building) return
+        val pend = pendingScene ?: return
+        val game = session ?: return
+        if (pend.zx != zoneX || pend.zz != zoneZ) {
+            // Server already moved the centre again mid-fetch (ladder chain):
+            // supersede, TS style.
+            beginSceneLoad(zoneX, zoneZ)
+            return
+        }
+        // TS status -4: the post-rebuild PLAYER_INFO has not landed.
+        if (game.awaitingPlayerInfo) {
+            maybeWarnSceneLoad()
+            return
+        }
+        // TS status -3: model readiness over the raw loc files (each miss
+        // fires a fetcher request here, resolved between cycles).
+        val baseX = (pend.zx - 6) * 8
+        val baseZ = (pend.zz - 6) * 8
+        var ready = true
+        for ((key, data) in pend.loc) {
+            if (!ClientBuild.checkLocations(
+                    data,
+                    (key.first shl 6) - baseX,
+                    (key.second shl 6) - baseZ,
+                )
+            ) {
+                ready = false
+            }
+        }
+        if (!ready) {
+            maybeWarnSceneLoad()
+            return
+        }
+        buildScene(pend, game)
+    }
+
+    /** TS 5311: after 2 s of waiting, dump what is missing (device forensics). */
+    private fun maybeWarnSceneLoad() {
+        if (sceneLoadWarned || System.currentTimeMillis() - sceneLoadStartMs <= 2_000) return
+        sceneLoadWarned = true
+        GameLog.w(
+            "LC377",
+            "scene load slow: awaitingPlayerInfo=${session?.awaitingPlayerInfo} " +
+                "squares=${pendingScene != null} fetching=$fetchingZone",
+        )
+    }
+
+    private fun buildScene(pend: PendingScene, game: GameSession) {
+        building = true
+        try {
+            sceneState = 2 // TS sets it BEFORE mapBuild (checkScene 5363)
+            ensureModelMetaSized()
+            var w: World? = null
+            var g: Array<Array<IntArray>>? = null
+            var newMapl: Array<Array<ByteArray>>? = null
+            var coll: Array<rs.lostcity.client377.game.dash3d.CollisionMap?>? = null
+            val res = LiveMapBuild.runBuild(
+                pend.land,
+                pend.loc,
+                pend.zx,
+                pend.zz,
+                resetModelMeta = false, // models persist across zones (TS)
+                builtWorldOut = { world, groundh -> w = world; g = groundh },
+                maplOut = { m -> newMapl = m },
+                collisionOut = { c -> coll = c },
+            )
+            lastBuild = res
+            // runBuild swaps Model.provider to its discovery recorder; re-arm
+            // the live fetcher (TS keeps the js5 channel armed permanently).
+            rs.lostcity.client377.game.dash3d.Model.provider = fetcherProvider
+            applyBuild(pend, w!!, g!!, newMapl!!, coll)
+            // TS 5370 `out.p1Enc(MAP_BUILD_COMPLETE)`: the engine declares
+            // the opcode without a handler — inert here too, but on the wire.
+            runCatching {
+                game.login?.beginOut(ClientProt.MAP_BUILD_COMPLETE)
+                game.login?.flushOut()
+            }
+            GameLog.i(
+                "LC377",
+                "scene built ${pend.zx},${pend.zz} in " +
+                    "${System.currentTimeMillis() - sceneLoadStartMs} ms",
+            )
+        } finally {
+            building = false
+        }
+    }
+
+    /**
+     * Publish a fresh build (v0.31.x `loadWorld` tail, order preserved):
+     * arrays first, their base LAST as the volatile pair the minimap pass
+     * trusts (v0.31.40 gate), then the entity retarget.
+     */
+    private fun applyBuild(
+        pend: PendingScene,
+        w: World,
+        g: Array<Array<IntArray>>,
+        newMapl: Array<Array<ByteArray>>,
+        coll: Array<rs.lostcity.client377.game.dash3d.CollisionMap?>?,
+    ) {
+        world = w
+        groundh = g
+        mapl = newMapl
+        collision = coll
         // Publish the arrays' base LAST (volatile): the minimap pass only
         // trusts ents.baseX/Z once it matches, so it cannot label a raster
         // built from these arrays with a base they do not cover.
-        mapBaseX = (zx - 6) * 8
-        mapBaseZ = (zz - 6) * 8
-        // live model-on-demand: composition misses enqueue, the fetch thread
-        // resolves them between frames (TS does this inline on the js5 socket)
-        result.lists?.let { lists ->
-            val f = ModelFetcher(http, wsUrl, lists)
-            f.start()
-            fetcher?.stop()
-            fetcher = f
-            rs.lostcity.client377.game.dash3d.Model.provider = object :
-                rs.lostcity.client377.game.dash3d.OnDemandProvider {
-                override fun requestModel(id: Int) = f.enqueue(id)
-            }
-        }
+        mapBaseX = (pend.zx - 6) * 8
+        mapBaseZ = (pend.zz - 6) * 8
         // TS parity: one entity store per session; a rebuild only swaps the
         // scene it renders (a fresh store wiped the visibility lists the
         // server still tracks and killed the pump — frozen idle, v0.31.1).
         val prev = entities
-        val ents = prev ?: EntityUpdates(capturedWorld!!, capturedGroundh!!, capturedMapl!!)
+        val ents = prev ?: EntityUpdates(w, g, newMapl)
         if (prev != null) {
-            prev.retarget(capturedWorld!!, capturedGroundh!!, capturedMapl!!)
+            prev.retarget(w, g, newMapl)
         }
         // Unconditional: the first build too — entities decode at raw
         // server-local coords, so base must be (centre-6)*8 before any
         // moveClick adds it back (base 0,0 would send tile-local 54 as an
         // absolute coord and the engine silently drops every walk).
-        ents.rebase((zx - 6) * 8, (zz - 6) * 8)
-        ents.centreX = zx
-        ents.centreZ = zz
-        ents.collision = capturedCollision
+        ents.rebase((pend.zx - 6) * 8, (pend.zz - 6) * 8)
+        ents.centreX = pend.zx
+        ents.centreZ = pend.zz
+        ents.collision = coll
         entities = ents
         session?.entities = ents
         rs.lostcity.client377.game.dash3d.legacyEntityWire = session?.legacy == true // shared with ClientPlayer
-        // TS loads the interface layer once at prepareGame and NEVER on
-        // rebuild. Regenerating InterfaceState per zone (old behaviour)
-        // discarded every tab/inventory/var the server had sent — and the
-        // engine only resends dirty containers, so untouched panels stayed
-        // blank after every zone change (user report, v0.31.38). entities is
-        // the same instance mid-game (retarget), so the state's refs hold.
+        centreZoneX = pend.zx
+        centreZoneZ = pend.zz
+    }
+
+    /**
+     * Pump + gate until the TS scene state reaches 2, exactly what
+     * `mainProcess` does behind the loading screen. Throws after
+     * [timeoutMs] — a gate stuck that long is a dead file server or a bug,
+     * and louder than silently showing the old zone forever.
+     */
+    suspend fun awaitSceneBuilt(timeoutMs: Long = 120_000) {
+        val game = session ?: error("not logged in")
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (sceneState != 2) {
+            if (System.currentTimeMillis() > deadline) {
+                throw IllegalStateException(
+                    "scene build timeout (awaitingPlayerInfo=${game.awaitingPlayerInfo} " +
+                        "squares=${pendingScene != null} elapsed=${System.currentTimeMillis() - sceneLoadStartMs} ms)",
+                )
+            }
+            var n = 0
+            while (n < 500 && game.pumpNowait()) n++
+            checkSceneBuild()
+            if (sceneState != 2) kotlinx.coroutines.delay(20)
+        }
+    }
+
+    /**
+     * Login world load (shell + live tests): TS `prepareGame` prefetch
+     * (anims + npc/idk models ONCE — v0.31.x repeated it per zone and froze
+     * every crossing for seconds), then scene-stream the spawn zone and
+     * wait. Mid-game crossings never come through here: `gameCycle` drives
+     * [beginSceneLoad]/[checkSceneBuild] without pausing the pump.
+     */
+    suspend fun loadWorld(): LiveBuildResult {
+        if (headicons[2] == null) {
+            headicons = LiveMapBuild.loadHeadicons(http, base, cacheRoot)
+        }
+        ensureModelMetaSized()
+        if (!loginPrefetchDone) {
+            loginPrefetchDone = true
+            // TS prepareGame 927: the login screen stands while every anim
+            // frame + npc/idk model arrives; zone loads afterwards only need
+            // map squares plus the few loc models this set missed.
+            cacheLists = LiveMapBuild.loginPrefetch(http, base, od(), cacheRoot)
+        }
+        cacheLists?.let { ensureFetcher(it) }
+        beginSceneLoad(zoneX, zoneZ)
+        awaitSceneBuilt()
+        // TS loads the interface layer at prepareGame, before the first
+        // in-game rebuild; drainStashed replays the stashed spawn packets
+        // through the fresh `ifaces` afterwards (order as v0.31.x).
         if (ifaces == null) {
             loadInterfaceLayer()
         }
-        session?.drainStashed(ents)
-        centreZoneX = zx
-        centreZoneZ = zz
-        return result
+        entities?.let { session?.drainStashed(it) }
+        return lastBuild ?: error("scene never built")
     }
 
     /**
@@ -1268,6 +1530,18 @@ class GameLoop(
         cyclePhase = "cycle:drain"
         var pumped = 0
         while (pumped < 500 && game.pumpNowait()) pumped++
+        // TS `mainProcess` sceneState gate (v0.32.0): the REBUILD_NORMAL
+        // decoded in the drain above re-based the entities and set
+        // awaitingPlayerInfo; a new centre (zoneChanged) arms the next
+        // scene load and `checkScene` runs every cycle while loading —
+        // the pump NEVER pauses for the fetch, and the old world keeps
+        // rendering until the build lands in one synchronous pass.
+        cyclePhase = "cycle:scene"
+        if (sceneState == 1) {
+            checkSceneBuild()
+        } else if (sceneState == 2 && zoneChanged()) {
+            beginSceneLoad()
+        }
         heartBeat()
         // TS `soundsDoQueue` runs once per 20 ms cycle (fx delay + jingle clock)
         rs.lostcity.client377.game.sound.AudioEngine.tick()
@@ -2811,6 +3085,15 @@ class GameLoop(
         groundh = null
         mapl = null
         collision = null
+        sceneJob?.cancel()
+        sceneJob = null
+        pendingScene = null
+        fetchingZone = null
+        sceneState = 0
+        loginPrefetchDone = false
+        lastBuild = null
+        runCatching { od?.close() }
+        od = null
         fetcher?.stop()
         fetcher = null
         closeAudio()

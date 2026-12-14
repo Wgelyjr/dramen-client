@@ -274,41 +274,18 @@ object LiveMapBuild {
         // reference global ids far beyond the 1k-or-so packed files.
         AnimFrame.init(lists.animFrameCount)
 
-        val land = HashMap<Pair<Int, Int>, ByteArray>()
-        val loc = HashMap<Pair<Int, Int>, ByteArray>()
         val client = OnDemandClient(http, wsUrl)
         client.connect()
         var first: LiveBuildResult? = null
         var modelsLoaded = 0
         var animsLoaded = 0
+        val land: Map<Pair<Int, Int>, ByteArray>
+        val loc: Map<Pair<Int, Int>, ByteArray>
         try {
             store?.mkdirs()
-            // square file cache: map3/<file>-<version>.dat (version-keyed, so a
-            // cache bump invalidates automatically)
-            suspend fun square(kind: String, file: Int): ByteArray? {
-                val version = lists.version(3, file)
-                val path = store?.let { java.io.File(it, "map3-$kind-$file-$version.dat") }
-                path?.let {
-                    if (it.isFile) {
-                        // A poisoned cache (truncated/foreign file) must not
-                        // kill the world build — treat it as a cache miss
-                        // and refetch (v0.31.38).
-                        runCatching { decodeBlob(it.readBytes()) }.getOrNull()?.let { blob -> return blob }
-                    }
-                }
-                val raw = client.request(3, file) ?: return null
-                path?.let { rs.lostcity.client377.game.cache.writeAtomic(it, raw) }
-                return decodeBlob(raw)
-            }
-            for ((x, z) in squaresOf(centreZoneX, centreZoneZ)) {
-                val (landFile, locFile) = mapIndex[(x shl 8) + z] ?: continue
-                if (landFile != 0 && lists.version(3, landFile) != 0) {
-                    square("land", landFile)?.let { land[x to z] = it }
-                }
-                if (locFile != 0 && lists.version(3, locFile) != 0) {
-                    square("loc", locFile)?.let { loc[x to z] = it }
-                }
-            }
+            val (landSq, locSq) = fetchSquares(client, lists, mapIndex, store, centreZoneX, centreZoneZ)
+            land = landSq
+            loc = locSq
 
             // iterate: model-less pass 1 learns the base set; animated locs
             // reveal their sequence models only once the base models exist
@@ -384,6 +361,98 @@ object LiveMapBuild {
             }
         }
         return final.copy(modelsLoaded = modelsLoaded, animsLoaded = animsLoaded, lists = lists)
+    }
+
+    /** `versionlist` master + `map_index` table (shared by the scene streamer). */
+    data class CacheLists(
+        val lists: CacheBootstrap.Versionlists,
+        val mapIndex: Map<Int, Pair<Int, Int>>,
+    )
+
+    /** Fetch and parse the `versionlist` master (crc-keyed disk cache). */
+    suspend fun fetchLists(http: OkHttpClient, base: String, store: File?): CacheLists {
+        val crcs = CacheBootstrap.fetchCrcs(http, base)
+        val master = CacheBootstrap.fetchMaster(
+            http, base, "versionlist", 5, crcs[5], store?.resolve("master-versionlist.bin"),
+        )
+        val lists = CacheBootstrap.parseVersionlists(master.jagFile)
+        val mapIndex = parseMapIndex(master.jagFile.read("map_index") ?: error("no map_index in versionlist"))
+        return CacheLists(lists, mapIndex)
+    }
+
+    /**
+     * Fetch the land/loc squares around a centre zone through `client`
+     * (versioned disk cache, poisoned files refetched — v0.31.38). TS
+     * `RebuildNormal` fires these requests and NOTHING ELSE WAITS: the game
+     * keeps pumping and rendering while they arrive; the scene gate builds
+     * once the full set exists. Split out of [fetchAndBuild] for the live
+     * scene-streaming path (v0.32.0).
+     */
+    suspend fun fetchSquares(
+        client: OnDemandClient,
+        lists: CacheBootstrap.Versionlists,
+        mapIndex: Map<Int, Pair<Int, Int>>,
+        store: File?,
+        centreZoneX: Int,
+        centreZoneZ: Int,
+    ): Pair<Map<Pair<Int, Int>, ByteArray>, Map<Pair<Int, Int>, ByteArray>> {
+        val land = HashMap<Pair<Int, Int>, ByteArray>()
+        val loc = HashMap<Pair<Int, Int>, ByteArray>()
+        store?.mkdirs()
+        // square file cache: map3/<file>-<version>.dat (version-keyed, so a
+        // cache bump invalidates automatically)
+        suspend fun square(kind: String, file: Int): ByteArray? {
+            val version = lists.version(3, file)
+            val path = store?.let { java.io.File(it, "map3-$kind-$file-$version.dat") }
+            path?.let {
+                if (it.isFile) {
+                    // A poisoned cache (truncated/foreign file) must not
+                    // kill the world build — treat it as a cache miss
+                    // and refetch (v0.31.38).
+                    runCatching { decodeBlob(it.readBytes()) }.getOrNull()?.let { blob -> return blob }
+                }
+            }
+            val raw = client.request(3, file) ?: return null
+            path?.let { rs.lostcity.client377.game.cache.writeAtomic(it, raw) }
+            return decodeBlob(raw)
+        }
+        for ((x, z) in squaresOf(centreZoneX, centreZoneZ)) {
+            val (landFile, locFile) = mapIndex[(x shl 8) + z] ?: continue
+            if (landFile != 0 && lists.version(3, landFile) != 0) {
+                square("land", landFile)?.let { land[x to z] = it }
+            }
+            if (locFile != 0 && lists.version(3, locFile) != 0) {
+                square("loc", locFile)?.let { loc[x to z] = it }
+            }
+        }
+        return land to loc
+    }
+
+    /**
+     * TS `prepareGame` login prefetch (Client.ts ~927): config masters, the
+     * anim frame id space, EVERY anim-frame archive file and every npc/idk
+     * model, while the login screen still stands — the TS waits here
+     * ("Loading animations - 45%"). Once done, mid-game scene loads only
+     * need map squares + the few loc models the login set missed (the
+     * `checkScene` gate fetches those live). Runs over the session's
+     * persistent channel; warm disk cache makes repeats nearly free.
+     */
+    suspend fun loginPrefetch(
+        http: OkHttpClient,
+        base: String,
+        client: OnDemandClient,
+        store: File?,
+    ): CacheLists {
+        ensureConfigs(http, base, store)
+        val cl = fetchLists(http, base, store)
+        // TS `AnimFrame.init(this.onDemand.getAnimFrameCount())` — the anim
+        // frame id space (`anim_index`), NOT the archive file count: seq
+        // frames reference global ids far beyond the 1k-or-so packed files.
+        AnimFrame.init(cl.lists.animFrameCount)
+        store?.mkdirs()
+        prefetchAnimFrames(client, cl.lists, store)
+        prefetchNpcModels(client, cl.lists, store)
+        return cl
     }
 
     /**

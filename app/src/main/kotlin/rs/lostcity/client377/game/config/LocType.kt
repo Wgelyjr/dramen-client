@@ -301,6 +301,24 @@ class LocType {
         }
     }
 
+    /**
+     * TS `LocType.checkModelAll` (289 LocType 325): every listed model must
+     * have its meta unpacked; each missing id is requested through
+     * `Model.requestDownload` on the way (provider = live fetcher, v0.32.0
+     * scene streaming gate). The TS `Client.checkScene` model-readiness
+     * probe over the raw loc files calls exactly this per loc.
+     */
+    fun checkModelAll(): Boolean {
+        val model = this.model ?: return true
+        var ready = true
+        for (i in model.indices) {
+            if (!Model.requestDownload(model[i] and 0xFFFF)) {
+                ready = false
+            }
+        }
+        return ready
+    }
+
     /** TS `LocType.checkModel`: shape-specific model availability probe. */
     fun checkModel(shape: Int): Boolean {
         val model = this.model ?: return true

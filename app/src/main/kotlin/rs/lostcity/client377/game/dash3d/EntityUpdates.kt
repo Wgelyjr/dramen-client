@@ -67,8 +67,9 @@ class EntityUpdates(
      * moment it writes RebuildNormal but never re-anchors by teleport on a
      * walk rebuild — without this shift every crossing draws the whole
      * scene offset by the base delta (user report "sliding and teleporting",
-     * v0.31.37). Call while the pump is paused (GameSession.rebuildPause)
-     * so no packet decodes between the base swap and the shift.
+     * v0.31.37). This runs INLINE in the REBUILD_NORMAL decode, so no other
+     * packet decodes between the base swap and the shift; the pump itself no
+     * longer pauses (v0.32.0 scene streaming, matching the TS inline shift).
      */
     fun rebase(newBaseX: Int, newBaseZ: Int) {
         val g = newBaseX - baseX
@@ -258,7 +259,7 @@ class EntityUpdates(
             }
         }
 
-        require(count <= npcCount) { "Too many npcs" }
+        require(count <= npcCount) { "Too many npcs (count=$count npcCount=$npcCount)" }
 
         npcCount = 0
         for (i in 0 until count) {

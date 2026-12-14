@@ -2,7 +2,6 @@ package rs.lostcity.client377.game.client
 
 import java.util.concurrent.LinkedBlockingQueue
 import kotlinx.coroutines.runBlocking
-import okhttp3.OkHttpClient
 import rs.lostcity.client377.game.dash3d.Model
 import rs.lostcity.client377.game.net.CacheBootstrap
 import rs.lostcity.client377.game.net.OnDemandClient
@@ -15,13 +14,18 @@ import rs.lostcity.client377.game.net.OnDemandClient
  *
  * Installed as `Model.provider`: [rs.lostcity.client377.game.dash3d.Model.loadModel]
  * meta misses call [requestModel] (non-blocking), the fetch thread resolves them.
+ *
+ * v0.32.0: the fetcher rides the world session's ONE persistent on-demand
+ * channel (TS keeps a single js5 socket for the whole session) and reads
+ * through the same versioned disk cache the login prefetch writes
+ * (`od-<archive>-<file>-<version>.dat`), so a model learned in zone A never
+ * crosses the wire again.
  */
 class ModelFetcher(
-    http: OkHttpClient,
-    wsUrl: String,
+    private val client: OnDemandClient,
     private val lists: CacheBootstrap.Versionlists,
+    private val store: java.io.File? = null,
 ) {
-    private val client = OnDemandClient(http, wsUrl)
     private val queue = LinkedBlockingQueue<Int>()
     private val inflight = HashSet<Int>()
 
@@ -41,12 +45,11 @@ class ModelFetcher(
         }
     }
 
-    /** Stop the thread; safe to call twice. */
+    /** Stop the thread; safe to call twice. The shared channel stays open. */
     fun stop() {
         running = false
         thread?.interrupt()
         thread = null
-        client.close()
     }
 
     private fun run() = try {
@@ -63,9 +66,24 @@ class ModelFetcher(
                     if (id >= 0 && id < lists.fileCount(0) && lists.version(0, id) != 0 &&
                         Model.meta.getOrNull(id) == null
                     ) {
-                        val blob = client.request(0, id)
+                        // versioned disk cache first: the login prefetch and
+                        // older sessions write these; wire only on miss
+                        val version = lists.version(0, id)
+                        val path = store?.let { java.io.File(it, "od-0-$id-$version.dat") }
+                        var blob = path?.takeIf { it.isFile }
+                            ?.let { p -> runCatching { LiveMapBuild.decodeBlob(p.readBytes()) }.getOrNull() }
+                        if (blob == null) {
+                            val raw = client.request(0, id)
+                            if (raw != null) {
+                                path?.let { rs.lostcity.client377.game.cache.writeAtomic(it, raw) }
+                            }
+                            blob = raw?.let { runCatching { LiveMapBuild.decodeBlob(it) }.getOrNull() }
+                        }
                         if (blob != null) {
-                            Model.unpack(id, LiveMapBuild.decodeBlob(blob))
+                            if (Model.meta.size <= id) {
+                                Model.meta = Model.meta.copyOf(MAX_META)
+                            }
+                            Model.unpack(id, blob)
                         } else {
                             android.util.Log.i("LC377", "model $id: no data from file server")
                         }
@@ -99,5 +117,11 @@ class ModelFetcher(
         if (!queue.offer(id)) {
             synchronized(inflight) { inflight.remove(id) }
         }
+    }
+
+    companion object {
+        /** Model id space ceiling (TS `Model.init` sizes by archive count;
+         *  unpacks need the array grown first — same cap LiveMapBuild uses). */
+        const val MAX_META = 70000
     }
 }

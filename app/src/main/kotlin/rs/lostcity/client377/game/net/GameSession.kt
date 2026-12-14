@@ -47,6 +47,16 @@ class GameSession(val login: LoginSession?) {
      */
     @Volatile var rebuildPause: Boolean = false
 
+    /**
+     * TS `Client.awaitingPlayerInfo` (v0.32.0 scene streaming): set the
+     * moment a zone-changing `REBUILD_NORMAL` decodes (TS 7273, inline
+     * after the entity shift) and cleared by the first `PLAYER_INFO`
+     * decode (TS 6736). The scene build must not run before that packet,
+     * or the post-rebuild player anchor lands on a stale world — TS's
+     * `checkScene` gate refuses while this is true.
+     */
+    @Volatile var awaitingPlayerInfo: Boolean = false
+
     /** Interface engine state (set once the world loop decodes the interfaces). */
     var ifaces: rs.lostcity.client377.game.client.InterfaceState? = null
 
@@ -135,10 +145,15 @@ class GameSession(val login: LoginSession?) {
                     // post-rebuild PLAYER_INFO (absolute to the NEW centre,
                     // same batch) landed on the old base and the view ended
                     // up thousands of tiles off the built map — black world
-                    // after ladders/level teleports (v0.31.38). The pump
-                    // still holds bytes (rebuildPause) while loadWorld
-                    // fetches the map; a no-op when the centres match.
+                    // after ladders/level teleports (v0.31.38). With the
+                    // v0.32.0 scene streaming the pump is NEVER paused here:
+                    // REBUILD rebases in place and PLAYER_INFO keeps
+                    // anchoring to the new base while the new squares fetch
+                    // in the background (TS RebuildNormal does the same).
                     entities?.rebaseCentreTo(snapshot.zoneX, snapshot.zoneZ)
+                    // TS 7273: the checkScene gate refuses to build until
+                    // the post-rebuild PLAYER_INFO anchors the local player.
+                    awaitingPlayerInfo = true
                 }
                 // v0.31.38 forensics: server-side position warp observed on
                 // :8888 (zone 388,1190 with the player at z 3125) — log the
@@ -172,7 +187,12 @@ class GameSession(val login: LoginSession?) {
 
             ServerProt.NPC_INFO -> entities?.getNpcPos(pkt, pkt.pos + pkt.remaining())
 
-            ServerProt.PLAYER_INFO -> entities?.getPlayerPos(pkt, pkt.pos + pkt.remaining())
+            ServerProt.PLAYER_INFO -> {
+                entities?.getPlayerPos(pkt, pkt.pos + pkt.remaining())
+                // TS 6736: the local player's anchor has landed — the scene
+                // build gate (checkScene) may proceed.
+                awaitingPlayerInfo = false
+            }
 
             ServerProt.UPDATE_ZONE_PARTIAL_FOLLOWS -> {
                 // 377: p1_alt2(zoneX), p1_alt1(zoneZ); 289: plain p1, p1
@@ -393,6 +413,12 @@ class GameSession(val login: LoginSession?) {
         opcode in IF_PACKETS ||
             opcode == ServerProt.UPDATE_PID ||
         opcode == ServerProt.PLAYER_INFO ||
+            // v0.32.0: scene streaming pumps while entities are still null.
+            // The server's FIRST NPC_INFO fills the visibility lists every
+            // later packet references by index; dropping it (the pre-
+            // streaming flow never decoded NPC_INFO pre-entities) desynced
+            // them and the second packet threw "Too many npcs".
+            opcode == ServerProt.NPC_INFO ||
             opcode == ServerProt.UPDATE_ZONE_PARTIAL_FOLLOWS ||
             opcode == ServerProt.UPDATE_ZONE_FULL_FOLLOWS ||
             opcode == ServerProt.UPDATE_ZONE_PARTIAL_ENCLOSED ||

@@ -888,6 +888,8 @@ class GameEngine : ViewModel() {
                 launch(kotlinx.coroutines.Dispatchers.Default) {
                     var next = pace
                     var cycles = 0L
+                    var lastZoneLog = -1 to -1
+                    var zoneStreaming = false
                     try {
                         while (isActive) {
                             cycles++
@@ -898,30 +900,28 @@ class GameEngine : ViewModel() {
                             } catch (e: Exception) {
                                 GameLog.e("LC377", "game cycle failed", e)
                             }
-                            if (loop.zoneChanged()) {
+                            if (loop.zoneChanged() && loop.sceneState != 1 && lastZoneLog != loop.zoneX to loop.zoneZ) {
+                                lastZoneLog = loop.zoneX to loop.zoneZ
                                 GameLog.i(
                                     "LC377",
                                     "zone change ${loop.centreZoneX},${loop.centreZoneZ} -> ${loop.zoneX},${loop.zoneZ}",
                                 )
-                            worldStatus.value = "loading zone…"
-                            // Freeze the cycle pump across the rebuild: TS's
-                            // map build is synchronous, so the server's
-                            // post-rebuild PLAYER_INFO can only land on the
-                            // NEW base. Suspended HTTP + live pump anchored
-                            // the player to the old base and the sprite slid
-                            // ~8 tiles off (v0.31.37 "sliding/teleporting").
-                            loop.setPumpPaused(true)
-                            try {
-                                kotlinx.coroutines.withContext(Dispatchers.IO) { loop.loadWorld() }
-                                worldStatus.value = "zone ${loop.centreZoneX},${loop.centreZoneZ}"
-                            } catch (e: Exception) {
-                                if (e is kotlinx.coroutines.CancellationException) throw e
-                                GameLog.e("LC377", "zone reload failed", e)
-                                worldStatus.value = "error: zone reload ${e.message}"
-                            } finally {
-                                loop.setPumpPaused(false)
                             }
-                        }
+                            // v0.32.0: the cycle drives the TS sceneState
+                            // machine itself (gameCycle arms beginSceneLoad
+                            // and runs checkScene every cycle) — the pump
+                            // is NOT paused and the fetch runs in the
+                            // background while the old world keeps
+                            // rendering. The shell only mirrors the state
+                            // into the status line.
+                            val sceneState = loop.sceneState
+                            if (sceneState == 1 && !zoneStreaming) {
+                                zoneStreaming = true
+                                worldStatus.value = "loading zone…"
+                            } else if (sceneState == 2 && zoneStreaming) {
+                                zoneStreaming = false
+                                worldStatus.value = "zone ${loop.centreZoneX},${loop.centreZoneZ}"
+                            }
                         next += 20
                         val wait = next - android.os.SystemClock.elapsedRealtime()
                         if (wait > 0) kotlinx.coroutines.delay(wait) else next =

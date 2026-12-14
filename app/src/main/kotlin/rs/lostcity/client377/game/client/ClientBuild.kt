@@ -27,9 +27,9 @@ import rs.lostcity.client377.game.io.Packet
  *
  * Parity note: `Math.random` jitter for [hueOff]/[ligOff] is parameterized
  * ([randomValue], pinned `0.5` by the golden harness like the TS capture).
- * [checkLocations] returns "ready" whenever every model is already loaded —
- * which includes the harness state where no model archive is unpacked
- * (TS `Model.load` then also returns null for both sides).
+ * [checkLocations] is the TS `Client.checkScene` model-readiness gate
+ * (v0.32.0): with the live fetcher installed it reports "ready" once every
+ * listed model is unpacked; the offline golden harness never calls it.
  */
 @Suppress("LongMethod", "LongParameterList", "ComplexMethod", "MagicNumber", "LargeClass")
 class ClientBuild(
@@ -581,75 +581,6 @@ class ClientBuild(
         }
     }
 
-    /**
-     * TS `checkLocations`. Model-readiness (`Model.requestDownload`) comes
-     * with the v0.15 model pipeline; until then any loc that needs a model
-     * reports not-ready, exactly like a client whose model archive is not
-     * unpacked. The wire consumption is identical either way.
-     */
-    fun checkLocations(src: ByteArray, xOffset: Int, zOffset: Int): Boolean {
-        var ready = true
-        val buf = Packet(src)
-        var locId = -1
-
-        while (true) {
-            val deltaId = buf.gsmart()
-            if (deltaId == 0) {
-                break
-            }
-
-            locId += deltaId
-
-            var locPos = 0
-            var skip = false
-
-            while (true) {
-                if (skip) {
-                    val deltaPos = buf.gsmart()
-                    if (deltaPos == 0) {
-                        break
-                    }
-
-                    buf.g1()
-                } else {
-                    val deltaPos = buf.gsmart()
-                    if (deltaPos == 0) {
-                        break
-                    }
-
-                    locPos += deltaPos - 1
-
-                    val z = locPos and 0x3f
-                    val x = (locPos shr 6) and 0x3f
-
-                    val shape = buf.g1() shr 2
-                    val stx = xOffset + x
-                    val stz = zOffset + z
-
-                    if (stx > 0 && stz > 0 && stx < 103 && stz < 103) {
-                        val loc = LocType.list(locId)
-                        if (shape != 22 || !lowMem || loc.active || loc.forcedecor) {
-                            if (!checkModelReady(loc)) {
-                                ready = false
-                            }
-
-                            skip = true
-                        }
-                    }
-                }
-            }
-        }
-
-        return ready
-    }
-
-    /**
-     * `LocType.checkModelAll` minus `Model.requestDownload` (v0.15). With no
-     * model archive unpacked the TS path returns false for every loc that
-     * has model entries, so that is what this reports.
-     */
-    private fun checkModelReady(loc: LocType): Boolean = loc.model == null
-
     fun loadLocations(src: ByteArray, xOffset: Int, zOffset: Int, world: World?, collisions: Array<CollisionMap?>) {
         val buf = Packet(src)
         var locId = -1
@@ -1083,6 +1014,69 @@ class ClientBuild(
     }
 
     companion object {
+        /**
+         * TS `ClientBuild.checkLocations` (static): decode the raw loc file
+         * and report whether every loc's models are unpacked, requesting each
+         * miss through `Model.requestDownload` (TS parity: the request fires
+         * while checking, so repeated `checkScene` passes each drain a batch
+         * of late-arriving models, v0.32.0 scene streaming).
+         */
+        fun checkLocations(src: ByteArray, xOffset: Int, zOffset: Int): Boolean {
+            var ready = true
+            val buf = Packet(src)
+            var locId = -1
+
+            while (true) {
+                val deltaId = buf.gsmart()
+                if (deltaId == 0) {
+                    break
+                }
+
+                locId += deltaId
+
+                var locPos = 0
+                var skip = false
+
+                while (true) {
+                    if (skip) {
+                        val deltaPos = buf.gsmart()
+                        if (deltaPos == 0) {
+                            break
+                        }
+
+                        buf.g1()
+                    } else {
+                        val deltaPos = buf.gsmart()
+                        if (deltaPos == 0) {
+                            break
+                        }
+
+                        locPos += deltaPos - 1
+
+                        val z = locPos and 0x3f
+                        val x = (locPos shr 6) and 0x3f
+
+                        val shape = buf.g1() shr 2
+                        val stx = xOffset + x
+                        val stz = zOffset + z
+
+                        if (stx > 0 && stz > 0 && stx < 103 && stz < 103) {
+                            val loc = LocType.list(locId)
+                            if (shape != 22 || !lowMem || loc.active || loc.forcedecor) {
+                                if (!loc.checkModelAll()) {
+                                    ready = false
+                                }
+
+                                skip = true
+                            }
+                        }
+                    }
+                }
+            }
+
+            return ready
+        }
+
         val WSHAPE0 = intArrayOf(1, 2, 4, 8)
         val WSHAPE1 = intArrayOf(16, 32, 64, 128)
         val DECORXOF = intArrayOf(1, 0, -1, 0)
