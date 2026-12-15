@@ -480,6 +480,8 @@ private fun GameScreen(
     val status by engine.status.collectAsStateWithLifecycle(EngineStatus.DISCONNECTED)
     val stats by engine.stats.collectAsStateWithLifecycle(InputStats())
     var chatOpen by rememberSaveable { mutableStateOf(false) }
+    // MIN-12: shared by the rail LOGOUT button and the BACK gesture below.
+    var logoutConfirm by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val window = activity.window
@@ -493,7 +495,16 @@ private fun GameScreen(
             engine.detachSurface()
         }
     }
-    BackHandler(onBack = onExit)
+    // MIN-12 (quest run): BACK used to end the session silently. It now pops
+    // an open world popup first (same as a click-away) and otherwise asks —
+    // an accidental BACK in a pocket should not log the player out.
+    BackHandler(onBack = {
+        if (engine.worldMenu.isNotEmpty()) {
+            engine.closeWorldMenu()
+        } else {
+            logoutConfirm = true
+        }
+    })
 
     Box(
         modifier = Modifier
@@ -541,7 +552,6 @@ private fun GameScreen(
         val chatTap by engine.chatTap.collectAsStateWithLifecycle(0)
         LaunchedEffect(chatTap) { if (chatTap > 0) chatOpen = true }
         val logoutTap by engine.logoutTap.collectAsStateWithLifecycle(0)
-        var logoutConfirm by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(logoutTap) { if (logoutTap > 0) logoutConfirm = true }
         if (chatOpen) {
             var draft by rememberSaveable { mutableStateOf("") }

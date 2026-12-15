@@ -437,6 +437,16 @@ class GameEngine : ViewModel() {
     @Volatile var worldMenuHot = -1
         private set
 
+    /**
+     * Dismiss the open world popup (MIN-12: the BACK gesture pops it first,
+     * like a click-away, before ever considering leaving the world).
+     */
+    fun closeWorldMenu() {
+        worldMenu = emptyList()
+        worldMenuRect = null
+        worldMenuHot = -1
+    }
+
     /** Row height of the drawn menu (surface px) — shared draw/hit geometry. */
     private val menuRowH = 56f
 
