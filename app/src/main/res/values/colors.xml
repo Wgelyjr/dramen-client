@@ -1,4 +1,6 @@
 <resources>
     <color name="background">#FF050805</color>
+    <!-- Launcher icon plate only (app background stays near-black). -->
+    <color name="ic_launcher_bg">#FFD2B48C</color>
     <color name="lost_green">#FF04A800</color>
 </resources>
