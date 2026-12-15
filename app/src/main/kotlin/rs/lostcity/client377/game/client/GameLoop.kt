@@ -1147,6 +1147,7 @@ class GameLoop(
             sceneJob?.cancel()
             pendingScene = null
             sceneState = 1 // TS sceneState = 1
+            android.util.Log.i("LC377", "scene arm $zx,$zz")
             sceneLoadStartMs = System.currentTimeMillis()
             sceneLoadWarned = false
             fetchingZone = zx to zz
@@ -1258,7 +1259,15 @@ class GameLoop(
     private fun buildScene(pend: PendingScene, game: GameSession) {
         building = true
         try {
-            sceneState = 2 // TS sets it BEFORE mapBuild (checkScene 5363)
+            // TS sets sceneState=2 BEFORE mapBuild (checkScene 5363) — safe
+            // there ONLY because TS is single-threaded: mapBuild runs before
+            // the next gameDrawMain, so the canvas literally cannot repaint
+            // the old world mid-build. Our renderer is a separate coroutine:
+            // releasing the freeze before applyBuild let it repaint the OLD
+            // scene under the already-rebased camera for the whole ~700 ms
+            // build — the "momentary teleport" (v0.32.4). Hold the freeze
+            // until the new world is applied, then release exactly like TS's
+            // frame that first draws the built scene.
             ensureModelMetaSized()
             var w: World? = null
             var g: Array<Array<IntArray>>? = null
@@ -1290,6 +1299,10 @@ class GameLoop(
                 "scene built ${pend.zx},${pend.zz} in " +
                     "${System.currentTimeMillis() - sceneLoadStartMs} ms",
             )
+            // Release the render freeze only once the new world is applied
+            // (see comment at the top of this method).
+            sceneState = 2 // TS checkScene 5363 — with the paint now too
+            freezeLogged = false
         } finally {
             building = false
         }
@@ -1682,6 +1695,33 @@ class GameLoop(
         val w = world ?: return null
         val ents = entities ?: return null
 
+        // TS `sceneState` render gate (v0.32.4, user: "momentary teleport as
+        // the chunk loads"): the reference stops redrawing the world while a
+        // zone rebuild streams (Client.ts 2409/4039 skip gameDrawMain unless
+        // sceneState === 2) and stamps 'Loading - please wait.' over the
+        // frozen viewport (Client.ts 7200). Do the same: hand back the last
+        // committed frame untouched — the renderer only mutates its buffer
+        // when it actually draws, and gameCycle() runs OUTSIDE this method,
+        // so the pump, checkScene gate and NO_TIMEOUT stay live. Without
+        // this, the ~300 ms fetch+build window renders the OLD scene under
+        // the already-rebuilt player/camera anchor: a one-frame "teleport".
+        if (sceneState == 1) {
+            val lf = lastFrame
+            if (lf != null) {
+                if (!freezeLogged) {
+                    freezeLogged = true
+                    android.util.Log.i("LC377", "render frozen at sceneState=1")
+                }
+                return lf
+            }
+            // Breadcrumb: gate hit but no committed frame yet — the freeze
+            // cannot hold (diagnostic for the crossing that never froze).
+            if (!freezeLogged) {
+                freezeLogged = true
+                android.util.Log.w("LC377", "sceneState=1 but lastFrame null")
+            }
+        }
+
         renderPhase = "render:wait-lock"
         synchronized(ents) {
             renderPhase = "render:scene"
@@ -1729,9 +1769,16 @@ class GameLoop(
                 miniMap.draw(ents, yaw)
                 miniDrawn = true
             }
+            lastFrame = out
             return out
         }
     }
+
+    /** Last fully drawn frame — replayed while [sceneState] is 1 (TS freeze). */
+    private var lastFrame: IntArray? = null
+
+    /** One breadcrumb per freeze episode (crossing diagnostics). */
+    private var freezeLogged = false
 
     /**
      * Interface layer over the 3D frame (TS drawMainModal + main-overlay +

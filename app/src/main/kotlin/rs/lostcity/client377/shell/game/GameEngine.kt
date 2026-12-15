@@ -952,7 +952,9 @@ class GameEngine : ViewModel() {
                             val sceneState = loop.sceneState
                             if (sceneState == 1 && !zoneStreaming) {
                                 zoneStreaming = true
-                                worldStatus.value = "loading zone…"
+                                // TS RebuildNormal stamp (Client.ts 7200) — the
+                                // frozen viewport says so top-left (v0.32.4).
+                                worldStatus.value = "Loading - please wait."
                             } else if (sceneState == 2 && zoneStreaming) {
                                 zoneStreaming = false
                                 worldStatus.value = "zone ${loop.centreZoneX},${loop.centreZoneZ}"
