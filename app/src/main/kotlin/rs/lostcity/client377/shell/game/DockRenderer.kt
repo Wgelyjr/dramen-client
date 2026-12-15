@@ -188,13 +188,17 @@ class DockRenderer {
             chatBm = null
             return null
         }
-        val cw = f.maxX - f.minX + 1
-        val ch = f.maxY - f.minY + 1
-        chatOffX = f.minX
-        chatOffY = f.minY
+        // v0.32.7: crop the LOCKED window rect, not the painted bbox — a
+        // content-driven crop resized and re-centred the dialogue per beat
+        // (user: "the window bounces around a lot"). The bitmap is now a
+        // constant size, so the shell's fit-scale and centring are constant.
+        val cw = ChatModalRender.PLATE_W.coerceAtMost(f.w)
+        val ch = ChatModalRender.PLATE_H.coerceAtMost(f.h)
+        chatOffX = ChatModalRender.PLATE_X
+        chatOffY = ChatModalRender.PLATE_Y
         val pix = chatPix?.takeIf { it.size == cw * ch } ?: IntArray(cw * ch).also { chatPix = it }
         for (y in 0 until ch) {
-            System.arraycopy(f.buf, (y + f.minY) * f.w + f.minX, pix, y * cw, cw)
+            System.arraycopy(f.buf, (y + chatOffY) * f.w + chatOffX, pix, y * cw, cw)
         }
         stampAlpha(pix)
         // v0.31.22 FIX (dialogue "flashes then goes black", user report):

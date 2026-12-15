@@ -1840,26 +1840,38 @@ class GameLoop(
             // v0.32.1 (user: "dialogue background should be khaki"): the
             // fork draws the modal over the classic khaki `chatback` chat
             // panel (TS 11697 plotSprite) — without it the option text
-            // floats on the world map. Both modes get it now: the plate
-            // hugs the painted child block (name + head + speech lines).
-            var minX = Int.MAX_VALUE
-            var minY = Int.MAX_VALUE
-            var maxX = -1
-            var maxY = 0
-            val ks = chatModal.children
-            if (ks != null) {
-                for (i in ks.indices) {
-                    val c = rs.lostcity.client377.game.config.IfType.list.getOrNull(ks[i]) ?: continue
-                    val cx = (chatModal.childX?.getOrNull(i) ?: 0) + c.x
-                    val cy = (chatModal.childY?.getOrNull(i) ?: 0) + c.y
-                    if (cx < minX) minX = cx
-                    if (cy < minY) minY = cy
-                    if (cx + c.width > maxX) maxX = cx + c.width
-                    if (cy + c.height > maxY) maxY = cy + c.height
+            // floats on the world map. Both modes get it now.
+            // v0.32.7: the plate is the LOCKED window rect (constant for
+            // every dialogue, user: "all dialogue boxes ... should be locked
+            // to the same position"), not a per-modal child scan that
+            // changed size between beats. 289/legacy keeps its measured
+            // 2004-geometry block.
+            val pad = 10
+            var minX: Int
+            var minY: Int
+            var maxX: Int
+            var maxY: Int
+            if (st.legacy) {
+                minX = Int.MAX_VALUE; minY = Int.MAX_VALUE; maxX = -1; maxY = 0
+                val ks = chatModal.children
+                if (ks != null) {
+                    for (i in ks.indices) {
+                        val c = rs.lostcity.client377.game.config.IfType.list.getOrNull(ks[i]) ?: continue
+                        val cx = (chatModal.childX?.getOrNull(i) ?: 0) + c.x
+                        val cy = (chatModal.childY?.getOrNull(i) ?: 0) + c.y
+                        if (cx < minX) minX = cx
+                        if (cy < minY) minY = cy
+                        if (cx + c.width > maxX) maxX = cx + c.width
+                        if (cy + c.height > maxY) maxY = cy + c.height
+                    }
                 }
+            } else {
+                minX = ChatModalRender.PLATE_X
+                minY = ChatModalRender.PLATE_Y
+                maxX = ChatModalRender.PLATE_X + ChatModalRender.PLATE_W
+                maxY = ChatModalRender.PLATE_Y + ChatModalRender.PLATE_H
             }
-            if (minX <= maxX && minY <= maxY) {
-                val pad = 10
+            run {
                 val plateL = anchX + minX - pad
                 val plateT = anchY + minY - pad
                 val plateW = (maxX - minX) + pad * 2

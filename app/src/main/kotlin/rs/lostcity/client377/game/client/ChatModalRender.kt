@@ -14,6 +14,21 @@ import rs.lostcity.client377.game.graphics.Pix2D
  */
 object ChatModalRender {
 
+    /**
+     * v0.32.7: LOCKED dialogue window rect, in modal-logical (512x334)
+     * coordinates. Every chat choice/speech interface (the multiN roots:
+     * 139/2459/2469/2480/2492/8207/8219/13758/13768/13901/13960/14443 —
+     * surveyed live) is 512x334 with its children union fitting
+     * x 0..480, y 0..110. Cropping/anchoring to this constant instead of
+     * the per-frame painted bbox stops the window resizing and re-centering
+     * between dialogue beats (user: "the window bounces around a lot, and
+     * the size of the window changes").
+     */
+    const val PLATE_X = 0
+    const val PLATE_Y = 0
+    const val PLATE_W = 480
+    const val PLATE_H = 110
+
     /** Full render buffer plus the bbox of pixels the interface painted. */
     class Frame(
         val buf: IntArray,

@@ -20,6 +20,59 @@ import rs.lostcity.client377.game.config.IfType
 
 class LiveChoiceDialogTest {
 
+    /** Static config survey: every chat-modal root that carries a
+     * "Select an Option" header (multiN) — child union extents — used to
+     * derive the FIXED dialogue plate rect (one size, locked position). */
+    @Test
+    fun chatModalRectDump() = runBlocking {
+        val host = System.getenv("LC377_LIVE")
+        Assume.assumeNotNull(host)
+        val loop = GameLoop(OkHttpClient(), host!!)
+        val out = StringBuilder()
+        try {
+            for (tryNo in 0 until 20) {
+                try {
+                    loop.login(DEV_USER, DEV_PASS)
+                    break
+                } catch (e: Exception) {
+                    if (!e.message.orEmpty().contains("responseCode=5") || tryNo == 19) throw e
+                    delay(2000)
+                }
+            }
+            loop.pumpToSpawn()
+            loop.loadWorld()
+            val roots = LinkedHashSet<Int>()
+            for (id in IfType.list.indices) {
+                val c = IfType.list[id] ?: continue
+                if (c.text == "Select an Option") c.parent?.let { roots.add(it.id) }
+            }
+            var ux0 = Int.MAX_VALUE; var uy0 = Int.MAX_VALUE; var ux1 = -1; var uy1 = -1
+            for (r in roots.sorted()) {
+                val root = IfType.list[r] ?: continue
+                var x0 = Int.MAX_VALUE; var y0 = Int.MAX_VALUE; var x1 = -1; var y1 = -1
+                val kids = root.children ?: intArrayOf()
+                for (i in kids.indices) {
+                    val c = IfType.list.getOrNull(kids[i]) ?: continue
+                    val cx = (root.childX?.getOrNull(i) ?: 0) + c.x
+                    val cy = (root.childY?.getOrNull(i) ?: 0) + c.y
+                    if (cx < x0) x0 = cx
+                    if (cy < y0) y0 = cy
+                    if (cx + c.width > x1) x1 = cx + c.width
+                    if (cy + c.height > y1) y1 = cy + c.height
+                }
+                out.appendLine("root $r ${root.width}x${root.height} kids union $x0,$y0..$x1,$y1")
+                if (x0 < ux0) ux0 = x0
+                if (y0 < uy0) uy0 = y0
+                if (x1 > ux1) ux1 = x1
+                if (y1 > uy1) uy1 = y1
+            }
+            out.appendLine("UNION $ux0,$uy0..$ux1,$uy1  (w=${ux1 - ux0} h=${uy1 - uy0})")
+            java.io.File("/tmp/opencode/modalrect.txt").writeText(out.toString())
+        } finally {
+            loop.close()
+        }
+    }
+
     /**
      * Real-protocol variant: talk to the (stationary) RuneScape Guide at the
      * TI spawn, click through his dialogue beats with resume clicks, and
