@@ -116,6 +116,7 @@ fun AppRoot(activity: MainActivity, settings: SettingsRepository, engine: GameEn
     LaunchedEffect(rightClickMode) { engine.rightClickMode = rightClickMode }
     LaunchedEffect(showFps) { engine.showFps = showFps }
     LaunchedEffect(hideRoofs) { engine.hideRoofs = hideRoofs }
+    LaunchedEffect(debugTools) { engine.showDebugOverlay = debugTools }
     LaunchedEffect(foldState) {
         engine.posture.value = foldState.posture
         engine.hingeRect = foldState.hingeBounds

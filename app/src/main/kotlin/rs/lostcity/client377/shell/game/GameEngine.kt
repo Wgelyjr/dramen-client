@@ -65,6 +65,10 @@ class GameEngine : ViewModel() {
     @Volatile var keepAwake = true
     @Volatile var showFps = false
 
+    /** v0.32.8: mirrors the hidden "debug tools" setting; gates the zone
+     * readout + the placeholder's engineering readout (off by default). */
+    @Volatile var showDebugOverlay = false
+
     /** Settings mirror; applied live to the running world loop (v0.31.1). */
     @Volatile var hideRoofs = false
         set(value) {
@@ -1529,50 +1533,44 @@ class GameEngine : ViewModel() {
         }
 
         private fun drawFrame() {
+            // v0.32.8 (user: strip debug elements): the pre-world placeholder
+            // is a clean waiting screen now. The old engineering readout
+            // (profile, posture, probe result, input counters) is gone —
+            // logcat keeps every one of those breadcrumbs.
             val c = frameCanvas
             c.drawColor(COLOR_BG)
             var y = 60f
-
             c.drawText("LOST CITY 377", 24f, y, titlePaint)
-            y += 22f
-            c.drawText("native android client — shell", 24f, y, detailPaint)
             y += 44f
-
             val engineStatus = status.value
             val paint = if (engineStatus == EngineStatus.CONNECTED) okPaint else badPaint
             c.drawText("world: ${engineStatus.name.lowercase()}", 24f, y, paint)
-            y += 24f
-
-            c.drawText("profile: ${profile.value.name}", 24f, y, labelPaint)
-            y += 24f
-
-            val p = posture.value
-            val postureText = when {
-                p.hinge == HingeAxis.NONE -> "flat"
-                p.halfOpen -> "half-open, ${p.hinge.name.lowercase()} hinge"
-                else -> "folded, ${p.hinge.name.lowercase()} hinge"
-            }
-            c.drawText("posture: $postureText", 24f, y, labelPaint)
-            y += 24f
-
-            probe.value?.let { pr ->
-                val text = when {
-                    pr.pending -> "probe: running..."
-                    pr.error != null -> "probe: ${pr.error}"
-                    else -> "probe: http=${pr.httpOk} ws=${pr.wsOk} ${pr.latencyMs}ms"
-                }
-                c.drawText(text, 24f, y, detailPaint)
-                y += 24f
-            }
-
-            y += 24f
-            val s = stats.value
-            c.drawText("tap=${s.taps}  press=${s.presses}  drag=${s.drags}  pinch=${s.pinches}", 24f, y, detailPaint)
-            y += 20f
-            c.drawText("long-press = right click (default)  ·  pinch = zoom (phase 1)", 24f, y, detailPaint)
-            y += 20f
             if (showFps) {
-                c.drawText("fps: ${s.fps}", 24f, y, detailPaint)
+                c.drawText("fps: ${stats.value.fps}", 24f, y + 44f, detailPaint)
+            }
+            if (showDebugOverlay) {
+                y += 88f
+                c.drawText("profile: ${profile.value.name}", 24f, y, labelPaint)
+                y += 24f
+                val p = posture.value
+                val postureText = when {
+                    p.hinge == HingeAxis.NONE -> "flat"
+                    p.halfOpen -> "half-open, ${p.hinge.name.lowercase()} hinge"
+                    else -> "folded, ${p.hinge.name.lowercase()} hinge"
+                }
+                c.drawText("posture: $postureText", 24f, y, labelPaint)
+                probe.value?.let { pr ->
+                    y += 24f
+                    val text = when {
+                        pr.pending -> "probe: running..."
+                        pr.error != null -> "probe: ${pr.error}"
+                        else -> "probe: http=${pr.httpOk} ws=${pr.wsOk} ${pr.latencyMs}ms"
+                    }
+                    c.drawText(text, 24f, y, detailPaint)
+                }
+                val s = stats.value
+                y += 24f
+                c.drawText("tap=${s.taps}  press=${s.presses}  drag=${s.drags}  pinch=${s.pinches}", 24f, y, detailPaint)
             }
         }
 
@@ -1623,7 +1621,12 @@ class GameEngine : ViewModel() {
             drawTouchFx(canvas)
             drawTargetHint(canvas)
             drawMiniMap(canvas, dst)
-            worldStatus.value?.let { canvas.drawText(it, 24f, 30f + contentTopInset, detailPaint) }
+            // v0.32.8: the zone readout is a debug aid — off by default
+            // (user: strip debug elements); the hidden debug-tools switch
+            // re-enables it for device work.
+            if (showDebugOverlay) {
+                worldStatus.value?.let { canvas.drawText(it, 24f, 30f + contentTopInset, detailPaint) }
+            }
         }
 
         private var miniBitmap: Bitmap? = null
@@ -1720,7 +1723,10 @@ class GameEngine : ViewModel() {
             val loop: rs.lostcity.client377.game.client.GameLoop? = worldLoop
             val st = loop?.ifaces
             if (loop == null || st == null) {
-                canvas.drawText("chat · interface — phase 5", 12f, top + 18f, dockHintPaint)
+                // v0.32.8: progress label is debug-only (pre-world state).
+                if (showDebugOverlay) {
+                    canvas.drawText("chat · interface — phase 5", 12f, top + 18f, dockHintPaint)
+                }
                 dockTabRects = arrayOfNulls(15)
                 dockPanelRect = null
                 dockQuickRects = emptyList()
