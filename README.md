@@ -1,10 +1,10 @@
-# kotlinclient377 — play a Lost City 377 server on a phone
+# Dramen — play a Lost City 377 server on a phone
 
-A native Kotlin Android client for the Lost City 377 server. The app
-implements the 2003 protocol in Kotlin: login, cache download, map build,
-3D world render, entities, interfaces, dialogue, and input. The reference
-implementation is the TypeScript web client; the render and decode layers
-are golden-tested against it pixel-for-pixel.
+Dramen is a native Kotlin Android client for the Lost City 377 server.
+The app implements the 2003 protocol in Kotlin: login, cache download,
+map build, 3D world render, entities, interfaces, dialogue, and input.
+The reference implementation is the TypeScript web client; the render
+and decode layers are golden-tested against it pixel-for-pixel.
 
 **Current version: v0.32.8.**
 
@@ -36,7 +36,7 @@ You need JDK 17 and the Android SDK (platform 35).
    adb install -r app/build/outputs/apk/debug/app-debug.apk
    ```
 
-4. Open **Lost City 377**, set the server address, and press **Play**.
+4. Open **Dramen**, set the server address, and press **Play**.
    A LAN host uses port **8888** (the engine `WEB_PORT`). A blank user
    name and password use the server development account.
 
@@ -90,7 +90,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Release files for testers live in the workspace `apk/` folder as
-`lostcity377-shell-v<version>-debug.apk` plus a `.sha256` sidecar. Each
+`dramen-shell-v<version>-debug.apk` plus a `.sha256` sidecar. Each
 ship raises `versionCode` and `versionName` in `app/build.gradle.kts`.
 
 ## Debug tools

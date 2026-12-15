@@ -1540,7 +1540,7 @@ class GameEngine : ViewModel() {
             val c = frameCanvas
             c.drawColor(COLOR_BG)
             var y = 60f
-            c.drawText("LOST CITY 377", 24f, y, titlePaint)
+            c.drawText("DRAMEN", 24f, y, titlePaint)
             y += 44f
             val engineStatus = status.value
             val paint = if (engineStatus == EngineStatus.CONNECTED) okPaint else badPaint

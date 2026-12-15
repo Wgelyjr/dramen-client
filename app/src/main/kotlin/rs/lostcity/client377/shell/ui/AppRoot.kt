@@ -217,7 +217,7 @@ private fun FirstRunScreen(initial: String, onSave: (String) -> Unit, canCancel:
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            "LOST CITY 377",
+            "DRAMEN",
             color = LostGreen,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Bold,
@@ -297,7 +297,7 @@ private fun HomeScreen(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "LOST CITY 377",
+                "DRAMEN",
                 color = LostGreen,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
@@ -348,7 +348,7 @@ private fun HomeScreen(
                 fontSize = 14.sp,
             )
             Text(
-                "Lost City 377 speaks the old-school login protocol; accounts are created on the fly. " +
+                "Dramen speaks the old-school login protocol; accounts are created on the fly. " +
                     "Blank username + password = the dev account (empty credentials).",
                 color = LostTextDim,
                 fontSize = 12.sp,
