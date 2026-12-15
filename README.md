@@ -1,94 +1,122 @@
-# kotlinclient377
+# kotlinclient377 — play a Lost City 377 server on a phone
 
-Native Kotlin Android client for Lost City 377.
-Full plan and rationale: [`docs/android-client-plan.md`](../docs/android-client-plan.md).
+A native Kotlin Android client for the Lost City 377 server. The app
+implements the 2003 protocol in Kotlin: login, cache download, map build,
+3D world render, entities, interfaces, dialogue, and input. The reference
+implementation is the TypeScript web client; the render and decode layers
+are golden-tested against it pixel-for-pixel.
 
-**Current state: v0.28.0 — the world is interactive: locs change live (`LOC_ADD_CHANGE`/`LOC_DEL`/`LOC_ANIM` through the TS loc-change queue with the model-availability gate) and answer clicks — op rows + Examine from the pick menu, `interactWithLoc` routing (centrepiece sizes, `forceapproach`) and `OPLOC1-5` sends (`LiveLocTest`). v0.27.0 — ground items live: `UPDATE_ZONE_*` + `OBJ_ADD`/`OBJ_DEL`/`OBJ_COUNT`/`OBJ_REVEAL` decode into tile stacks (codegen now covers the engine's `ServerGameZoneProt`), items render as models stream in, and the click-menu picks them (Take/Examine rows, `OPOBJ1-5` sends with the TS adjacency route) — verified end to end against the live engine (`LiveGroundObjTest`). v0.26.0 — the world click-menu works on the live scene: long-press opens the TS minimenu subset (WALK + NPC/player options from `SET_PLAYER_OP` + `NpcType` tooltips), ops send the op-click route + `OPNPCn`/`OPPLAYERn`, examine echoes to the console; fixed the TS `LOCAL_PLAYER_INDEX` (2047) and the four-pass entity injection so always-on-top NPCs *and the local player* render (live-tested, `LiveMenuTest`). v0.25.0 — public chat round-trips between live sessions (`GameLoop.say` send path + `PlayerUpdate.CHAT` receive, newest-first 100-slot console queue drawn over the world frame). v0.24.0 — tap-to-walk works end to end on the live world: taps pick the ground tile through the render pass (TS `insideTriangle` hooks), route via the ported `tryMove` BFS and send `MOVE_GAMECLICK`; the server paths the player and the camera follows (TS `followCamera` orbit). v0.23.0 — the live world now has entities: NPCs and the local player decode from `NPC_INFO`/`PLAYER_INFO` (appearance, walk/turn/animation tick) and render into the scene frames (live-tested; the engine sends appearance blocks byte-reversed — handled). v0.22.0 — drag on the live world now orbits the camera (yaw wraps, pitch clamps; unit + live-tested). v0.21.0 — the game viewport now avoids the fold crease (`LayoutMath.fitAvoidingHinge`, unit-pinned for book + tabletop postures). v0.20.0 — the live world loads into the game surface: `GameLoop` logs in, builds the spawn zone and renders camera-controlled perspective frames on-device (dev auto-account Play button). v0.19.0: `World.renderAll` is now pinned pixel-exact with **real loc models** too (`SceneModelsParityTest`, offline from `testdata/models-live/`); v0.18.0: the world renders in *3D* on device: `World.renderAll` is ported and pinned pixel-exact against the TS reference (`SceneParityTest`, 512×334 frame), and the map build card now shows a real shaded perspective preview (with loc models from the live build). v0.17.0: the built world is *visible* on device: the map build card renders a top-down raster of the golden buffers (floors/overlay/shadow/indoors) under its counters. v0.16.0: loc models load and build for real: the map pipeline fetches the models the Lumbridge build needs (provider seam + reveal loop), runs the full `LocType.buildModel` chain (mirrors, recolors, scaling, hillskew, normals) on device, and the world converges identically tile-for-tile. Under it: the live map-build card (golden-parity core, 23 pinned checksums incl. the model-request set), the v0.13 live in-world session and the golden-parity model/renderer stack.** First-run server entry,
-world probe (HTTP + game-WebSocket handshake), fold-aware layout profiles
-(Pixel 10 / Pixel 10 Fold), gesture adapter with input counters, retained
-`GameEngine` (sessions survive fold/rotate), settings, software-frame
-placeholder renderer (765×503 letterbox), a "world cache" card that runs the
-377 boot pipeline against the engine (`/crc` → eight Jag32 masters →
-versionlists → on-demand model over the world WebSocket), and a "title
-renderer" card that depacks the cached `title` jag (titlebox, logo, b12/q8
-fonts, `title.dat` JPEG) through the ported `Pix2D` pipeline — the rasterizer
-and font engine are golden-tested against the TS reference pixel-for-pixel.
-The game port proceeds phase by phase per the plan; see
-[`PORTING.md`](PORTING.md).
+**Current version: v0.32.8.**
+
+| Landscape | Portrait |
+|---|---|
+| ![Landscape game view](docs/screenshots/landscape.png) | ![Portrait game view](docs/screenshots/portrait.png) |
+
+## Start here
+
+You need JDK 17 and the Android SDK (platform 35).
+
+1. Export the toolchain paths.
+
+   ```sh
+   export JAVA_HOME=/path/to/jdk-17
+   export ANDROID_HOME=/path/to/Android/Sdk
+   echo "sdk.dir=$ANDROID_HOME" > local.properties
+   ```
+
+2. Build the debug APK and run the unit tests.
+
+   ```sh
+   ./gradlew assembleDebug testDebugUnitTest
+   ```
+
+3. Install the APK on a device or emulator.
+
+   ```sh
+   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   ```
+
+4. Open **Lost City 377**, set the server address, and press **Play**.
+   A LAN host uses port **8888** (the engine `WEB_PORT`). A blank user
+   name and password use the server development account.
+
+## What you get
+
+| Area | State |
+|---|---|
+| Login | login92 handshake, ISAAC framing, account creation on the fly |
+| Cache | crc + Jag32 masters + versionlist + on-demand js5 through the world socket |
+| World | 377 zone streaming, terrain + loc build, live loc/ground-item updates |
+| Entities | NPCs and players with appearance, walk/turn/animation ticks |
+| Interfaces | full side panel, chat console, menus, NPC dialogue with choices |
+| Input | tap-to-walk, camera orbit, long-press right-click, pinch zoom |
+| Layout | phone and fold postures; landscape and portrait verified |
+| Audio | none (no MIDI/sound port yet) |
+
+## Build
+
+```sh
+./gradlew assembleDebug            # APK: app/build/outputs/apk/debug/app-debug.apk
+```
+
+The development machine uses `JAVA_HOME=$HOME/toolchain/jdk-17` and
+`ANDROID_HOME=$HOME/Android/Sdk`. Gradle 8.11.1 comes from the wrapper.
+
+## Test
+
+```sh
+./gradlew testDebugUnitTest        # offline suite: no network, no device
+```
+
+The offline suite (156 tests) checks the protocol decoders, the
+rasterizer, the fonts, the model pipeline, the map build, and the
+interface engine against golden fixtures in `testdata/`. The fixtures
+capture the TypeScript reference output.
+
+Two groups of tests need a running server. They skip when the
+environment variable is absent.
+
+```sh
+LC377_LIVE=10.0.0.5:8889 ./gradlew testDebugUnitTest   # live-protocol tests
+LC377_FETCH=10.0.0.5:8889 ./gradlew testDebugUnitTest  # re-fetch map fixtures
+```
+
+## Deploy
+
+The build is debug-signed. Enable "install unknown apps" on the phone.
+
+```sh
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Release files for testers live in the workspace `apk/` folder as
+`lostcity377-shell-v<version>-debug.apk` plus a `.sha256` sidecar. Each
+ship raises `versionCode` and `versionName` in `app/build.gradle.kts`.
+
+## Debug tools
+
+The client UI shows no engineering overlays by default. The hidden
+"debug tools" setting re-enables the zone readout, the layout profile,
+and the input counters. The **Show fps** and **Hide roofs** switches in
+Settings work without it. Developer breadcrumbs remain in logcat under
+the tags `LC377`, `LC377DBG`, and `LC377WIRE`.
 
 ## Layout
 
 | Path | Contents |
 |---|---|
-| `app/src/main/kotlin/rs/lostcity/client377/shell/` | Shell only (plan §6 rule: no game logic here) |
-| `app/.../shell/fold/Profiles.kt` | Size-class → layout-profile logic (framework-free, unit-tested) |
-| `app/.../shell/net/WorldProbe.kt` | World reachability against the engine's web/WS origin (port 8888 default) |
-| `app/.../shell/game/` | Retained engine: render thread, world WebSocket, touch→game input adapter |
-| `app/.../game/io/` | `Packet` (BE codec + `getcrc`), `Decompress` (bzip2/gzip), `JagFile` (Jag32 container) |
-| `app/.../game/net/` | `CacheBootstrap` (crc + masters + versionlist), `OnDemandClient`/`OnDemandFraming` (world-WS cache service) |
-| `app/.../game/cache/CachePipeline.kt` | Boot orchestration + master disk cache, feeds the home-screen cache card |
-| `app/.../game/graphics/` | Ported `graphics` layer: `Pix2D` rasterizer, `Pix8`/`Pix32` sprites, `PixFont` bitmap fonts, `Colour`, `TitlePreview` demo |
-| `app/.../game/dash3d/` | model decode (trailer metadata, delta vertices, strip faces) + `Pix3D` rasterizer (gouraud/flat/texture, lowDetail/hclip/trans) — golden geometry + pixel parity |
-| `app/.../game/net/LoginSession.kt` | login92 handshake + ISAAC message framing — live-tested against a running engine |
-| `app/.../game/constants/` | Engine-generated protocol constants (`gen-constants.ts`; drift-checked + golden-replayed) |
-| `app/.../game/wordfilter/` | Chat word packer + filter (bad words/TLDs/domains/IPs) — golden parity vs the TS reference |
-| `app/.../game/config/` | Decoders for the nine cache config types (npc/obj/loc/seq/flo/…) — full-set FNV parity vs the TS reference |
-| `app/.../game/datastruct/` | `Linkable`/`LinkList`/`HashTable`/`LruCache`, `JString` (userhash + 56-bit hashes) |
-| `app/.../game/util/` | `JavaRandom` (java.util.Random LCG), `JsUtil` (bigint helpers, `mulShift16`), `Arrays` factories |
-| `testdata/models/` (workspace root) | Model-decode golden: raw .bin + FNV-1a geometry checksums (`capture-models.ts`) |
-| `testdata/pix3d/` (workspace root) | Pix3D + worldRender golden: table/texture/pixel-buffer checksums (`capture-pix3d.ts`) + 152 model-render checksums (`capture-worldrender.ts`) |
-| `testdata/net/` (workspace root) | Login-stack golden: ISAAC vectors + rsaenc/pjstr (`capture-net.ts`) |
-| `testdata/constants/` (workspace root) | Protocol constants golden (engine → `gen-constants.ts`) |
-| `testdata/wordfilter/` (workspace root) | Word-filter golden: 57 samples × filter/pack/sanitize (`webclient289/scripts/capture-wordfilter.ts`) + `wordenc.jag` |
-| `testdata/config/` (workspace root) | Config golden: full-set checksums + samples (`webclient289/scripts/capture-config.ts`) + `config.jag` |
-| `testdata/graphics/` (workspace root) | Golden pixel fixtures + `title.jag` captured from the TS reference (`webclient289/scripts/capture-graphics.ts`) |
-| `apk/lostcity377-shell-v0.23.0-debug.apk` (workspace root) | Built artifact + sha256 |
+| `app/src/main/kotlin/rs/lostcity/client377/shell/` | Shell only: UI, input, fold profiles (no game logic) |
+| `app/.../game/io/` | `Packet` (BE codec + `getcrc`), `Decompress`, `JagFile` |
+| `app/.../game/net/` | Login handshake, cache bootstrap, on-demand framing |
+| `app/.../game/graphics/` | `Pix2D` rasterizer, sprite + font ports, golden parity |
+| `app/.../game/dash3d/` | Model decode + `Pix3D` rasterizer |
+| `app/.../game/config/` | The nine cache config decoders, golden parity |
+| `app/.../game/client/` | World loop: zones, scene, entities, interface engine |
+| `testdata/` | Golden fixtures from the TypeScript reference (parity + offline tests) |
+| `docs/screenshots/` | Device images for this README |
 
-## Build
+## Known scope gaps
 
-Prerequisites: JDK 17, Android SDK (platform 35, build-tools 35.0.0).
-
-```sh
-export JAVA_HOME=/path/to/jdk-17
-export ANDROID_HOME=/path/to/Android/Sdk
-echo "sdk.dir=$ANDROID_HOME" > local.properties
-./gradlew assembleDebug testDebugUnitTest
-# APK: app/build/outputs/apk/debug/app-debug.apk
-```
-
-This machine (wgelyjr@lostcity377 dev box) uses
-`JAVA_HOME=$HOME/toolchain/jdk-17`, `ANDROID_HOME=$HOME/Android/Sdk`,
-Gradle 8.11.1 via the wrapper.
-
-## Install (test targets: Pixel 10, Pixel 10 Fold)
-
-```sh
-~/Android/Sdk/platform-tools/adb install -r apk/lostcity377-shell-v0.23.0-debug.apk
-```
-
-Debug-signed (Android debug key). Enable "install unknown apps" for adb/a
-file manager on the phones.
-
-## Using the shell
-
-1. Launch **LC 377**, enter the world address (e.g. `192.168.1.20`, default
-   port **8888** — the engine's `WEB_PORT` on Linux).
-2. **Probe world** checks the HTTP route and the game WebSocket handshake.
-3. **Connect & Play** opens the world socket and shows the canvas frame with
-   live gesture counters (tap / long-press / drag / pinch). Long-press is
-   the default right-click gesture; two-finger tap is the alternative in
-   settings.
-4. **World cache → check** runs the phase-1 pipeline (masters download +
-   CRC verify + versionlist parse + one on-demand model over the world
-   WebSocket); progress and a summary render in the card. Run against the
-   engine on the same LAN (or an emulator-visible host).
-5. **Title renderer → render** (after a cache check) draws the ported
-   pipeline's composition of real cache art — titlebox, logo, b12/q8 text —
-   inline in the app.
-6. On a Pixel 10 Fold the layout profile and posture readout switch live as
-   you fold/unfold/half-fold; the world connection must survive it.
-
-## Known scope gaps (tracked in the plan, not bugs)
-
-No gameplay yet (interface engine + world state are phases 3–5), no
-MIDI/audio, codegen + fixture harness (phase 0 remainder) not started.
+No audio. No quests content beyond the interface engine. Spell and
+minigame flows are incomplete. The full plan and the bug burn-down list
+live in the workspace `docs/` folder.
