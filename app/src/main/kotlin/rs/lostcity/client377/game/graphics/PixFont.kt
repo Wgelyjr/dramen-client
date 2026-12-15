@@ -293,7 +293,13 @@ class PixFont {
         }
 
         if (wv > 0 && hv > 0) {
-            plot(Pix2D.pixels, data, rgb, srcOff, dstOff, wv, hv, dstStep, srcStep)
+            // v0.32.6: pixel value 0 means "unpainted" in every client buffer
+            // (bbox crops + surface stamp skip it), so black text (colour 0 —
+            // the config default for NPC choice lines, p_choice*) would write
+            // zeros and vanish. The canvas reference draws it via fillStyle,
+            // immune to that convention; 0x010101 is its visually-faithful
+            // equivalent here.
+            plot(Pix2D.pixels, data, rgb.takeIf { it != 0 } ?: 0x010101, srcOff, dstOff, wv, hv, dstStep, srcStep)
         }
     }
 
@@ -359,7 +365,17 @@ class PixFont {
         }
 
         if (wv > 0 && hv > 0) {
-            plotTrans(Pix2D.pixels, data, rgb, srcOff, dstOff, wv, hv, dstStep, srcStep, alpha)
+            // v0.32.6: black (colour 0 — the config default for NPC choice
+            // lines via p_choice*/IF_SETTEXT) blended onto the modal buffer's
+            // empty background writes pixel 0 = "unpainted", which every
+            // consumer (bbox crops, surface stamp) drops: choice dialogs
+            // showed only their header (user report). 0x010101 plots as
+            // visually-identical black that survives the buffer convention;
+            // the canvas reference is immune (fillStyle text, no 0=sparse rule).
+            plotTrans(
+                Pix2D.pixels, data, rgb.takeIf { it != 0 } ?: 0x010101,
+                srcOff, dstOff, wv, hv, dstStep, srcStep, alpha,
+            )
         }
     }
 

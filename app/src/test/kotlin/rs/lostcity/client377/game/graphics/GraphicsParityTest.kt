@@ -55,6 +55,12 @@ class GraphicsParityTest {
     private fun assertSamePixels(expected: IntArray, actual: IntArray, name: String) {
         assertEquals("$name length", expected.size, actual.size)
         for (i in expected.indices) {
+            // v0.32.6 documented deviation: this client's buffers use pixel 0
+            // as "unpainted" (bbox crops + surface stamp drop it), so PixFont
+            // lifts black glyph plots to 0x010101 — visually the black the
+            // canvas reference paints with fillStyle. TS's golden shows 0
+            // wherever black shadow/text was plotted onto an empty pixel.
+            if (expected[i] == 0 && actual[i] == 0x010101) continue
             if (expected[i] != actual[i]) {
                 throw AssertionError(
                     "$name pixel $i (x=${i % (expected.size.let { it })}, index $i): " +
