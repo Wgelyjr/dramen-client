@@ -559,7 +559,12 @@ class GameEngine : ViewModel() {
             val items = loop.menuAt(wx, wy, alsoGroundOnTile = true)
             if (items.isEmpty()) return@launch // world still loading: nothing to pick
             if (items.size <= 1) {
-                // nothing but "Walk here": walk directly (mobile shortcut)
+                // nothing but "Walk here": walk directly (mobile shortcut).
+                // TS closes the open popup on a new click BEFORE acting — a
+                // stale drawn menu over a fresh action read as "menu that
+                // never dismisses" in the quest run (v0.32.2).
+                worldMenu = emptyList()
+                worldMenuRect = null
                 noteTouch(x, y, items.first().label.replace(TAG_COLOUR, ""))
                 loop.runMenuItem(items.first())
                 return@launch
