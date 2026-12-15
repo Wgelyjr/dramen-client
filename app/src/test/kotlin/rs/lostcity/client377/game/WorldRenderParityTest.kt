@@ -37,7 +37,10 @@ class WorldRenderParityTest {
 
     @Test
     fun goldenParity() {
-        val root = File(File(System.getProperty("user.dir")!!).parentFile, "..").canonicalFile
+        // testdata/ lives at the repo root; walk up in case a run starts
+        // from a nested module dir.
+        val root = generateSequence(File(System.getProperty("user.dir")!!)) { it.parentFile }
+            .first { File(it, "testdata/pix3d/worldrender.txt").isFile }
         val modelDir = File(root, "testdata/models")
         val golden = File(root, "testdata/pix3d/worldrender.txt").readLines()
             .filter { it.isNotBlank() }

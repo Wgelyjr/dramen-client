@@ -1,0 +1,31 @@
+TABLE	sin	57b8ac70
+TABLE	cos	31292016
+TABLE	div	ba05e060
+TABLE	div2	441983f7
+TABLE	colour1.00	1f8a39d
+TABLE	colour0.85	1853c5bd
+TABLE	colour1.15	46881a59
+TEXAVG	0	5243234
+TEXAVG	1	5243234
+PIX	flat	1	0	0	738f80f3
+PIX	flat	1	1	0	3dd58496
+PIX	flat	1	0	120	996b436a
+PIX	flat	1	1	120	f417306c
+PIX	flat	0	0	0	738f80f3
+PIX	flat	0	1	0	3dd58496
+PIX	flat	0	0	200	52661057
+PIX	flat	0	1	200	70f3afc2
+PIX	gour	1	0	0	1748c5fb
+PIX	gour	1	1	0	1e7d9a00
+PIX	gour	1	0	120	cefa5cb3
+PIX	gour	1	1	120	adb7a064
+PIX	gour	0	0	0	35a46cbb
+PIX	gour	0	1	0	b02927da
+PIX	gour	0	0	200	b0471ec1
+PIX	gour	0	1	200	a8840653
+PIX	tex0	1	1	0	27a235ea
+PIX	tex0	1	1	120	27a235ea
+PIX	tex0	0	1	0	27a235ea
+PIX	tex1	1	1	0	27a235ea
+PIX	tex1	1	1	120	27a235ea
+PIX	tex1	0	1	0	27a235ea

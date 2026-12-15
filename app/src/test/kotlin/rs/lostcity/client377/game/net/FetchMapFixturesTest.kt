@@ -21,7 +21,10 @@ class FetchMapFixturesTest {
         val host = System.getenv("LC377_FETCH")
         Assume.assumeNotNull(host)
         val base = "http://$host"
-        val outDir = File(File(System.getProperty("user.dir")!!).parentFile, "../testdata/mapfiles").canonicalFile
+        val outDir = generateSequence(File(System.getProperty("user.dir")!!)) { it.parentFile }
+            .map { File(it, "testdata/mapfiles") }
+            .firstOrNull { it.isDirectory }
+            ?: File(System.getProperty("user.dir")!!, "testdata/mapfiles").also { it.mkdirs() }
         outDir.mkdirs()
 
         val http = OkHttpClient()

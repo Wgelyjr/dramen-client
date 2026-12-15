@@ -81,9 +81,11 @@ class Pix3DParityTest {
 
     @Test
     fun goldenParity() {
-        val golden = File(System.getProperty("user.dir")!!).parentFile
-            .let { File(it, "../testdata/pix3d/golden.txt") }
-            .canonicalFile.readLines()
+        val golden = (generateSequence(File(System.getProperty("user.dir")!!)) { it.parentFile }
+            .map { File(it, "testdata/pix3d/golden.txt") }
+            .firstOrNull { it.isFile }
+            ?: throw IllegalStateException("testdata/pix3d/golden.txt not found"))
+            .readLines()
             .filter { it.isNotBlank() }
             .associate { row ->
                 val f = row.split('\t')
