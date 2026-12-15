@@ -1705,12 +1705,17 @@ class GameLoop(
         // so the pump, checkScene gate and NO_TIMEOUT stay live. Without
         // this, the ~300 ms fetch+build window renders the OLD scene under
         // the already-rebuilt player/camera anchor: a one-frame "teleport".
-        if (sceneState == 1) {
+        // Also gate on zoneChanged(): the wire thread rebases the anchor the
+        // MOMENT REBUILD decodes, but sceneState only arms in the NEXT
+        // gameCycle — without this the renderer could paint one frame of the
+        // old world under the new anchor before the freeze even starts (the
+        // residual one-tile "teleport" users still saw at the freeze edge).
+        if (sceneState == 1 || zoneChanged()) {
             val lf = lastFrame
             if (lf != null) {
                 if (!freezeLogged) {
                     freezeLogged = true
-                    android.util.Log.i("LC377", "render frozen at sceneState=1")
+                    android.util.Log.i("LC377", "render frozen (scene load window)")
                 }
                 return lf
             }
