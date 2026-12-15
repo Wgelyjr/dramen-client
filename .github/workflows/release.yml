@@ -1,0 +1,64 @@
+name: Release
+# Pushing a v* tag (or a manual run) builds the debug APK on GitHub's
+# runner and publishes it as a GitHub Release. Uses the workflow's own
+# GITHUB_TOKEN; no personal credentials involved.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v1.0.0)"
+        required: true
+        default: v1.0.0
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Build APK
+        run: ./gradlew --no-daemon assembleDebug
+
+      - name: Package asset
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          cp app/build/outputs/apk/debug/app-debug.apk "dramen-shell-$TAG-debug.apk"
+          sha256="$(sha256sum "dramen-shell-$TAG-debug.apk" | cut -d' ' -f1)"
+          {
+            echo "Dramen $VER - native Kotlin Android client for Lost City 377 servers."
+            echo
+            echo "This APK is built by this workflow from the \`$TAG\` tag (debug-signed)."
+            echo
+            echo "sha256: \`$sha256\`"
+            echo
+            echo "Install: download the APK, enable unknown-app installs, sideload it"
+            echo "(file manager or \`adb install -r\`). Enter the server address in the app"
+            echo "(LAN engine default port 8888). Blank username and password use the"
+            echo "server development account."
+          } > RELEASE_BODY.md
+          echo "ASSET=dramen-shell-$TAG-debug.apk" >> "$GITHUB_ENV"
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Dramen ${{ env.VER }}
+          body_file: RELEASE_BODY.md
+          files: ${{ env.ASSET }}
