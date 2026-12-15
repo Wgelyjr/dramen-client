@@ -30,10 +30,12 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,13 +49,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -88,12 +94,38 @@ import rs.lostcity.client377.shell.net.WorldProbe
  * game view. Size-class classification runs here and feeds the engine; the
  * actual per-profile interface layouts arrive with the phase-5 port.
  */
+/**
+ * Density wrapper for the interface-scale setting (v1.1.0): one slider,
+ * 50-150% of the default size, applied to the entire Compose tree by
+ * scaling [LocalDensity]; the render thread mirrors it for canvas text.
+ */
 @Composable
 fun AppRoot(activity: MainActivity, settings: SettingsRepository, engine: GameEngine) {
+    val base = LocalDensity.current
+    val uiScale by settings.uiScale.collectAsStateWithLifecycle(initialValue = 1f)
+    LaunchedEffect(uiScale) { engine.uiScale = uiScale }
+    CompositionLocalProvider(
+        LocalDensity provides Density(base.density * uiScale, base.fontScale * uiScale),
+    ) {
+        AppRootInner(activity, settings, engine, uiScale)
+    }
+}
+
+@Composable
+private fun AppRootInner(
+    activity: MainActivity,
+    settings: SettingsRepository,
+    engine: GameEngine,
+    uiScale: Float,
+) {
     val scope = rememberCoroutineScope()
 
     val server by settings.server.collectAsStateWithLifecycle(initialValue = null)
     val remembered by settings.rememberedAccount.collectAsStateWithLifecycle(initialValue = null)
+    // v1.1.0: the keystore-sealed password arrives after one decrypt; the
+    // login form pre-fills as soon as it lands.
+    var rememberedPass by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { rememberedPass = settings.loadLogin()?.password }
     val keepAwake by settings.keepAwake.collectAsStateWithLifecycle(initialValue = true)
     val rightClickMode by settings.rightClickMode.collectAsStateWithLifecycle(initialValue = RightClickMode.LONG_PRESS)
     val showFps by settings.showFps.collectAsStateWithLifecycle(initialValue = false)
@@ -161,7 +193,7 @@ fun AppRoot(activity: MainActivity, settings: SettingsRepository, engine: GameEn
             srv.isNullOrBlank() || editingServer -> FirstRunScreen(
                 initial = srv.orEmpty(),
                 onSave = {
-                    scope.launch { settings.setServer(it) }
+                    settings.setServer(it)
                     editingServer = false
                 },
                 canCancel = !srv.isNullOrBlank(),
@@ -177,6 +209,7 @@ fun AppRoot(activity: MainActivity, settings: SettingsRepository, engine: GameEn
             else -> HomeScreen(
                 server = srv,
                 rememberedAccount = remembered,
+                rememberedPassword = rememberedPass,
                 profile = profile,
                 foldState = foldState,
                 engine = engine,
@@ -185,18 +218,21 @@ fun AppRoot(activity: MainActivity, settings: SettingsRepository, engine: GameEn
                 showFps = showFps,
                 hideRoofs = hideRoofs,
                 showDebug = debugTools,
+                uiScale = uiScale,
+                onSetUiScale = { v -> settings.setUiScale(v) },
                 onPlay = { user, pass, remember ->
-                    scope.launch { settings.setAccount(user, remember) }
+                    settings.setAccount(user, remember)
+                    if (remember) settings.saveLogin(user, pass)
                     engine.startWorld(srv, user, pass, activity.cacheDir)
                     inGame = true
                 },
                 onProbe = { engine.probeWorld(srv) },
                 onEditServer = { editingServer = true },
-                onSetKeepAwake = { v -> scope.launch { settings.setKeepAwake(v) } },
-                onSetRightClick = { m -> scope.launch { settings.setRightClickMode(m) } },
-                onSetShowFps = { v -> scope.launch { settings.setShowFps(v) } },
-                onSetHideRoofs = { v -> scope.launch { settings.setHideRoofs(v) } },
-                onSetDebug = { v -> scope.launch { settings.setDebugTools(v) } },
+                onSetKeepAwake = { v -> settings.setKeepAwake(v) },
+                onSetRightClick = { m -> settings.setRightClickMode(m) },
+                onSetShowFps = { v -> settings.setShowFps(v) },
+                onSetHideRoofs = { v -> settings.setHideRoofs(v) },
+                onSetDebug = { v -> settings.setDebugTools(v) },
             )
         }
     }
@@ -262,6 +298,7 @@ private fun FirstRunScreen(initial: String, onSave: (String) -> Unit, canCancel:
 private fun HomeScreen(
     server: String,
     rememberedAccount: String?,
+    rememberedPassword: String?,
     profile: LayoutProfile,
     foldState: FoldState,
     engine: GameEngine,
@@ -270,6 +307,8 @@ private fun HomeScreen(
     showFps: Boolean,
     hideRoofs: Boolean,
     showDebug: Boolean,
+    uiScale: Float,
+    onSetUiScale: (Float) -> Unit,
     onPlay: (username: String, password: String, remember: Boolean) -> Unit,
     onProbe: () -> Unit,
     onEditServer: () -> Unit,
@@ -286,6 +325,10 @@ private fun HomeScreen(
     var password by rememberSaveable { mutableStateOf("") }
     var remember by rememberSaveable { mutableStateOf(!rememberedAccount.isNullOrBlank()) }
     var signInError by rememberSaveable { mutableStateOf<String?>(null) }
+    // Keystore decrypt finishes after first frame; fill the field once.
+    LaunchedEffect(rememberedPassword) {
+        if (!rememberedPassword.isNullOrEmpty() && password.isEmpty()) password = rememberedPassword
+    }
 
     Column(
         modifier = Modifier
@@ -366,12 +409,13 @@ private fun HomeScreen(
                 onValueChange = { password = it },
                 label = { Text("password") },
                 singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                 modifier = Modifier.fillMaxWidth(),
             )
             SwitchRow(
                 "remember",
-                "saves the account name only — passwords are never stored",
+                "saves the login, sealed with the Android Keystore (one tap next visit)",
                 remember,
             ) { remember = it }
             Button(
@@ -379,8 +423,7 @@ private fun HomeScreen(
                     val u = username.trim()
                     signInError = when {
                         u.isNotBlank() && password.isEmpty() ->
-                            "enter the account password too — passwords are never stored, " +
-                            "so re-type it each visit"
+                            "enter the account password too (or tap remember to keep it)"
                         u.length > 12 ->
                             "account names are 1-12 characters (engine rule)"
                         else -> null
@@ -411,6 +454,23 @@ private fun HomeScreen(
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp,
+            )
+            // v1.1.0: interface scale — 50-150% of the default UI size.
+            Text(
+                "UI scale — ${(uiScale * 100).roundToInt()}%",
+                color = LostText,
+                fontSize = 16.sp,
+            )
+            Text(
+                "login, settings and in-game text; the 2003 interface panels keep their native pixels",
+                color = LostTextDim,
+                fontSize = 12.sp,
+            )
+            Slider(
+                value = uiScale,
+                onValueChange = onSetUiScale,
+                valueRange = 0.5f..1.5f,
+                steps = 19,
             )
             SwitchRow(
                 "Right click: long press",

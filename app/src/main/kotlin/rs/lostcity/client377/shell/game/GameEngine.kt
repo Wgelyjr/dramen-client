@@ -69,6 +69,9 @@ class GameEngine : ViewModel() {
      * readout + the placeholder's engineering readout (off by default). */
     @Volatile var showDebugOverlay = false
 
+    /** v1.1.0: interface scale (0.5-1.5); render thread re-sizes text paints. */
+    @Volatile var uiScale = 1f
+
     /** Settings mirror; applied live to the running world loop (v0.31.1). */
     @Volatile var hideRoofs = false
         set(value) {
@@ -1400,6 +1403,11 @@ class GameEngine : ViewModel() {
             isFilterBitmap = false
             isAntiAlias = false
         }
+        // v1.1.0: every textPaint registers its base size here so the
+        // interface-scale slider can resize all canvas text together.
+        private val scalableText = ArrayList<Pair<Paint, Float>>(16)
+        private var lastTextScale = 0f
+
         private val titlePaint = textPaint(28f, COLOR_GREEN)
         private val labelPaint = textPaint(15f, COLOR_TEXT)
         private val detailPaint = textPaint(13f, COLOR_DIM)
@@ -1497,6 +1505,7 @@ class GameEngine : ViewModel() {
                 }
                 try {
                     canvas.drawColor(Color.BLACK)
+                    syncTextScale()
                     val world = worldBitmap
                     if (world != null) {
                         drawWorld(canvas, world)
@@ -2314,6 +2323,15 @@ class GameEngine : ViewModel() {
             textSize = size
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
             isAntiAlias = true
+            scalableText += this to size
+        }
+
+        /** Apply [GameEngine.uiScale] to every registered text paint (no-op when unchanged). */
+        fun syncTextScale() {
+            val f = this@GameEngine.uiScale.coerceIn(0.5f, 1.5f)
+            if (f == lastTextScale) return
+            lastTextScale = f
+            scalableText.forEach { entry -> entry.first.textSize = entry.second * f }
         }
 
         private fun sleepQuietly(ms: Long) {
