@@ -31,6 +31,23 @@ jobs:
       - name: Unit tests
         run: ./gradlew --no-daemon testDebugUnitTest
 
+      - name: Surface test failures
+        if: failure()
+        run: |
+          # Emit every failing test as an annotation so the reason is
+          # visible on the run page (and via the public annotations API).
+          python3 - <<'EOF'
+          import glob, xml.etree.ElementTree as ET
+          for f in glob.glob("app/build/test-results/testDebugUnitTest/*.xml"):
+              r = ET.parse(f).getroot()
+              for tc in r.iter("testcase"):
+                  for x in list(tc):
+                      if x.tag in ("failure", "error"):
+                          m = (x.get("message") or x.text or "")
+                          m = m.replace("%", "%25").replace("\r", "%0D").replace("\n", " | ")[:400]
+                          print(f"::error title={r.get('name')}.{tc.get('name')}::{m}")
+          EOF
+
       - name: Build APK
         run: ./gradlew --no-daemon assembleDebug
 

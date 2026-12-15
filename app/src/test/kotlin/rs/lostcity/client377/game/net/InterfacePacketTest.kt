@@ -1,11 +1,14 @@
 package rs.lostcity.client377.game.net
 
 import java.io.File
+import java.net.Socket
 import java.util.zip.Adler32
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume
+import org.junit.Before
 import org.junit.Test
 import rs.lostcity.client377.game.client.InterfaceState
 import rs.lostcity.client377.game.config.IfType
@@ -20,6 +23,21 @@ import rs.lostcity.client377.game.io.Packet
  * decode, IF_SETTEXT/IF_SETHIDE/VARP_* handling and the modal slots.
  */
 class InterfacePacketTest {
+
+    /**
+     * Live-family test: pulls the config + title masters over HTTP from a
+     * dev engine on localhost:8888 (the SSH tunnel). CI runners have no
+     * engine — skip the whole class when the port is cold (v1.0.0 CI fix).
+     */
+    @Before
+    fun requireEngine() {
+        val up = try {
+            Socket("localhost", 8888).use { true }
+        } catch (e: Exception) {
+            false
+        }
+        Assume.assumeTrue("no engine at localhost:8888 — skipped", up)
+    }
 
     private fun jags(): Pair<JagFile, JagFile> {
         val config = fetchInterfacesMaster()
