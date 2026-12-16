@@ -53,11 +53,19 @@ internal class FxEnvelope {
 
     fun genNext(deltaTime: Int): Int {
         if (ticks >= threshold) {
-            amplitude = shapePeak[position++] shl 15
+            // JS reference reads `undefined` (→ 0) when the point list is
+            // empty (length 0): amplitude/threshold collapse to 0 forever.
+            // Kotlin threw ArrayIndexOutOfBounds there, which crashed
+            // JagFx.generate straight through AudioEngine.tick (game cycle).
+            val peak = shapePeak.getOrElse(position) { 0 }
+            amplitude = peak shl 15
+            position++
             if (position >= length) position = length - 1
-            threshold = ((shapeDelta[position] / 65536.0) * deltaTime).toInt()
+            val sd = shapeDelta.getOrElse(position) { 0 }
+            threshold = ((sd / 65536.0) * deltaTime).toInt()
             if (threshold > ticks) {
-                delta = ((shapePeak[position] shl 15) - amplitude) / (threshold - ticks)
+                val p2 = shapePeak.getOrElse(position) { 0 }
+                delta = ((p2 shl 15) - amplitude) / (threshold - ticks)
             }
         }
         amplitude += delta
@@ -70,7 +78,7 @@ internal class FxFilter {
     companion object {
         val coeff = arrayOf(FloatArray(8), FloatArray(8))
         val coeffInt = arrayOf(IntArray(8), IntArray(8))
-        var reduceCoeff = 0f
+        var reduceCoeff = 0.0
         var reduceCoeffInt = 0
     }
 
@@ -126,36 +134,43 @@ internal class FxFilter {
         }
     }
 
-    private fun radius(pair: Int, direction: Int, t: Float): Float {
-        if (pair >= 4) return Float.NaN // reference reads undefined there
-        val base = ranges[direction][0][pair].toFloat()
-        val range = ranges[direction][1][pair].toFloat()
-        val value = base + t * (range - base)
+    // Reference keeps `t` (fround(range)/65536.0) and the pitch/radius
+    // chain in double, frounding only where it writes Math.fround: the
+    // division by 11025.0 stays double into Math.cos, and float(`t`) is a
+    // different number than t. All three helpers mirror that exactly.
+    private fun radius(pair: Int, direction: Int, t: Double): Double {
+        if (pair >= 4) return Double.NaN // reference reads undefined there
+        val base = ranges[direction][0][pair]
+        val range = ranges[direction][1][pair]
+        val value = base + (t * (range - base)).toFloat()
         val scaled = value * 0.0015258789f // 1 / 655.36
-        return 1f - 10f.pow(-scaled / 20f)
+        return 1.0 - 10.0.pow((-scaled / 20.0)).toFloat()
     }
 
-    private fun frequency(value: Float): Float {
-        val hz = 2f.pow(value) * 32.703197f
-        return (hz * 3.1415927f) / 11025f
+    private fun frequency(value: Double): Double {
+        val hz = 2f.pow(value.toFloat()) * 32.703197f
+        return (hz * 3.1415927f) / 11025.0
     }
 
-    private fun frequencyFor(direction: Int, pair: Int, t: Float): Float {
-        if (pair >= 4) return Float.NaN
-        val base = frequencies[direction][0][pair].toFloat()
-        val range = frequencies[direction][1][pair].toFloat()
-        val value = base + t * (range - base)
+    private fun frequencyFor(direction: Int, pair: Int, t: Double): Double {
+        if (pair >= 4) return Double.NaN
+        val base = frequencies[direction][0][pair]
+        val range = frequencies[direction][1][pair]
+        val value = base + (t * (range - base)).toFloat()
         val scaled = value * 1.2207031e-4f
-        return frequency(scaled)
+        return frequency(scaled.toDouble()) // float32 value widened, as JS does
     }
 
     @Suppress("CycloneComplexMethod")
-    fun calculateCoeffs(direction: Int, t: Float): Int {
+    fun calculateCoeffs(direction: Int, t: Double): Int {
         if (direction == 0) {
-            val unity = unities[0] + (unities[1] - unities[0]) * t
+            val unity = unities[0] + ((unities[1] - unities[0]) * t).toFloat()
             val scaled = unity * 0.0030517578f
-            reduceCoeff = 0.1f.pow(scaled / 20f)
-            reduceCoeffInt = (reduceCoeff * 65536f).toInt()
+            // Reference: reduceCoeff = fround(pow(0.1, fround(scaled/20.0)))
+            // stored in a double variable; the base is the double 0.1 — 0.1f
+            // is a different number and the IIR filter compounds it.
+            reduceCoeff = 0.1.pow((scaled / 20f).toDouble()).toFloat().toDouble()
+            reduceCoeffInt = (reduceCoeff * 65536.0).toInt()
         }
         if (pairs[direction] == 0) return 0
 
@@ -168,13 +183,13 @@ internal class FxFilter {
         }
 
         var r = radius(0, direction, t)
-        set(0, -2f * r * kotlin.math.cos(frequencyFor(direction, 0, t)))
-        set(1, r * r)
+        set(0, -2f * r.toFloat() * kotlin.math.cos(frequencyFor(direction, 0, t)).toFloat())
+        set(1, (r * r).toFloat())
 
         for (pair in 1 until pairs[direction]) {
             r = radius(pair, direction, t)
-            val coeff0 = -2f * r * kotlin.math.cos(frequencyFor(direction, pair, t))
-            val coeff1 = r * r
+            val coeff0 = -2f * r.toFloat() * kotlin.math.cos(frequencyFor(direction, pair, t)).toFloat()
+            val coeff1 = (r * r).toFloat()
             set(pair * 2 + 1, get(pair * 2 - 1) * coeff1)
             set(pair * 2, get(pair * 2 - 1) * coeff0 + get(pair * 2 - 2) * coeff1)
             var i = pair * 2 - 1
@@ -188,7 +203,7 @@ internal class FxFilter {
 
         if (direction == 0) {
             val n = minOf(pairs[0] * 2, c.size)
-            for (i in 0 until n) coeff[0][i] *= reduceCoeff
+            for (i in 0 until n) coeff[0][i] = (coeff[0][i] * reduceCoeff).toFloat()
         }
         val n = pairs[direction] * 2
         for (i in 0 until minOf(n, coeffInt[direction].size)) {
@@ -233,7 +248,10 @@ internal class FxTone {
     var filter: FxFilter? = null
     var filterRange: FxEnvelope? = null
 
-    private fun mulShift16(a: Int, b: Int): Int = (a * b) shr 16
+    // Reference: BigInt.asIntN(32, BigInt(a) * BigInt(b) >> 16n) — a 64-bit
+    // product shifted, THEN wrapped. Int*Int here wrapped at 32 bits first
+    // and silently dropped the high bits of every filter (IIR) product.
+    private fun mulShift16(a: Int, b: Int): Int = ((a.toLong() * b.toLong()) shr 16).toInt()
 
     private fun waveFunc(amplitude: Int, phase: Int, form: Int): Int = when (form) {
         1 -> if ((phase and 0x7fff) < 16384) amplitude else -amplitude
@@ -358,9 +376,9 @@ internal class FxTone {
         val frange = filterRange
         if (flt != null && frange != null && (flt.pairs[0] > 0 || flt.pairs[1] > 0)) {
             frange.genInit()
-            var range = frange.genNext(sampleCount + 1).toFloat()
-            var coeff0 = flt.calculateCoeffs(0, range / 65536f)
-            var coeff1 = flt.calculateCoeffs(1, range / 65536f)
+            var range = frange.genNext(sampleCount + 1)
+            var coeff0 = flt.calculateCoeffs(0, range / 65536.0)
+            var coeff1 = flt.calculateCoeffs(1, range / 65536.0)
 
             if (sampleCount >= coeff0 + coeff1) {
                 var sample = 0
@@ -376,7 +394,7 @@ internal class FxTone {
                         value -= mulShift16(buf[sample - i - 1], FxFilter.coeffInt[1][i])
                     }
                     buf[sample] = value
-                    range = frange.genNext(sampleCount + 1).toFloat()
+                    range = frange.genNext(sampleCount + 1)
                     sample++
                 }
 
@@ -393,7 +411,7 @@ internal class FxTone {
                             value -= mulShift16(buf[sample - i - 1], FxFilter.coeffInt[1][i])
                         }
                         buf[sample] = value
-                        range = frange.genNext(sampleCount + 1).toFloat()
+                        range = frange.genNext(sampleCount + 1)
                         sample++
                     }
                     if (sample >= sampleCount - coeff0) {
@@ -413,8 +431,8 @@ internal class FxTone {
                         }
                         break
                     }
-                    coeff0 = flt.calculateCoeffs(0, range / 65536f)
-                    coeff1 = flt.calculateCoeffs(1, range / 65536f)
+                    coeff0 = flt.calculateCoeffs(0, range / 65536.0)
+                    coeff1 = flt.calculateCoeffs(1, range / 65536.0)
                     next += step
                 }
             }
@@ -530,7 +548,14 @@ object JagFx {
             val before = dat.pos
             val s = Synth().also { it.load(dat) }
             synth[id] = s
-            if (id in delays.indices) delays[id] = s.optimiseStart()
+            // Reference calls optimiseStart() for EVERY id (it strips the
+            // tone start offset — a side effect the waveform depends on);
+            // only the delays[] write hits the 1000-slot Int32Array bound.
+            // Gating the call itself (as this used to) left id >= 1000 synths
+            // un-stripped: wrong length + pre-roll — the "wrong axe sound"
+            // (woodchop1 is id 1925).
+            val d = s.optimiseStart()
+            if (id in delays.indices) delays[id] = d
             trace?.invoke(id, dat.pos - before)
         }
     }
