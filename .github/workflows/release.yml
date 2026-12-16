@@ -28,6 +28,12 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Maven Central 429s the shared runner egress IPs (v1.1.2 release
+      # died in root-project configuration with "Too Many Requests" on
+      # every pom). A warm ~/.gradle cache means normal runs barely
+      # contact the network at all.
+      - uses: gradle/actions/setup-gradle@v4
+
       - name: Unit tests
         run: ./gradlew --no-daemon testDebugUnitTest
 
