@@ -1138,13 +1138,27 @@ class GameEngine : ViewModel() {
                     throw e
                 }
                 GameLog.e("LC377", "world job failed", e)
-                worldStatus.value = "error: ${e.message ?: e.javaClass.simpleName}"
-                status.value = EngineStatus.FAILED
+                // v1.1.2: a REPLACED world (auto-reconnect raced a fold/
+                // background flip) dies with "not logged in" while the NEW
+                // world is already loading. Flipping the global status to
+                // FAILED from that stale job desynced the shell (error
+                // screen over a live world, taps dropped, then a teleport
+                // on resume) — only the owning world may write the status.
+                if (worldLoop === loop || worldLoop == null) {
+                    worldStatus.value = "error: ${e.message ?: e.javaClass.simpleName}"
+                    status.value = EngineStatus.FAILED
+                } else {
+                    GameLog.i("LC377", "stale world failure ignored (a newer world owns the engine)")
+                }
             } catch (t: Throwable) {
                 // UnsatisfiedLinkError etc. must not die silently
                 GameLog.e("LC377", "world job crashed (Error)", t)
-                worldStatus.value = "error: ${t.javaClass.simpleName}: ${t.message}"
-                status.value = EngineStatus.FAILED
+                if (worldLoop === loop || worldLoop == null) {
+                    worldStatus.value = "error: ${t.javaClass.simpleName}: ${t.message}"
+                    status.value = EngineStatus.FAILED
+                } else {
+                    GameLog.i("LC377", "stale world crash ignored (a newer world owns the engine)")
+                }
             } finally {
                 loop.close()
                 if (worldLoop === loop) worldLoop = null

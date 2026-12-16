@@ -1088,6 +1088,10 @@ class GameLoop(
     )
     @Volatile private var sceneLoadStartMs = 0L
     private var sceneLoadWarned = false
+
+    /** v1.1.2: consecutive scene-fetch failures (fold/doze zombie-load fix). */
+    private var sceneFetchFailStreak = 0
+    private var sceneLoadError: Throwable? = null
     private var loginPrefetchDone = false
     @Volatile private var building = false
     private var fetcherProvider: rs.lostcity.client377.game.dash3d.OnDemandProvider? = null
@@ -1150,6 +1154,7 @@ class GameLoop(
             android.util.Log.i("LC377", "scene arm $zx,$zz")
             sceneLoadStartMs = System.currentTimeMillis()
             sceneLoadWarned = false
+            sceneLoadError = null
             fetchingZone = zx to zz
             sceneJob = sceneScope.launch {
                 try {
@@ -1163,6 +1168,7 @@ class GameLoop(
                     val (land, loc) = LiveMapBuild.fetchSquares(
                         client, lists.lists, lists.mapIndex, cacheRoot, zx, zz,
                     )
+                    sceneFetchFailStreak = 0
                     synchronized(sceneLock) {
                         if (fetchingZone == zx to zz) {
                             pendingScene = PendingScene(zx, zz, land, loc, lists)
@@ -1186,6 +1192,19 @@ class GameLoop(
                     // channel state unknown after a failed fetch: next attempt reconnects
                     runCatching { od?.close() }
                     od = null
+                    // v1.1.2: a backgrounded app (Android cuts its network)
+                    // used to retry every second for the whole scene-load
+                    // timeout — a 5-minute zombie behind a dead-looking
+                    // screen. Six consecutive failures (~40 s worst case)
+                    // means the channel is gone: abort the load and let
+                    // awaitSceneBuilt fail the world cleanly.
+                    sceneFetchFailStreak++
+                    if (sceneFetchFailStreak >= 6) {
+                        sceneFetchFailStreak = 0
+                        sceneLoadError = e
+                        GameLog.e("LC377", "scene fetch $zx,$zz failed 6x in a row; aborting load")
+                        return@launch
+                    }
                     if (sceneState == 1) {
                         sceneScope.launch {
                             kotlinx.coroutines.delay(1_000)
@@ -1362,6 +1381,11 @@ class GameLoop(
         val game = session ?: error("not logged in")
         val deadline = System.currentTimeMillis() + timeoutMs
         while (sceneState != 2) {
+            // v1.1.2: hard fetch failure (6x streak) — fail now, not at the
+            // timeout deadline (fold/doze zombie-load fix).
+            sceneLoadError?.let { fail ->
+                throw IllegalStateException("scene fetch aborted: ${fail.message ?: fail.javaClass.simpleName}")
+            }
             if (System.currentTimeMillis() > deadline) {
                 throw IllegalStateException(
                     "scene build timeout (awaitingPlayerInfo=${game.awaitingPlayerInfo} " +
