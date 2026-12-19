@@ -204,11 +204,14 @@ class GameEngine : ViewModel() {
             val loop = worldLoop
             when {
                 dragInPanel && loop != null -> {
-                    // TS dragScrollbar semantics (thumb drag): pull DOWN to
-                    // scroll DOWN. ~2× gain so a flick covers real distance
-                    // (user: inverted + a touch too slow)
+                    // v1.1.3 (user: "scroll in quest menu is inverted"):
+                    // the panel path used the old thumb-drag sign — the
+                    // content moved OPPOSITE the finger. Panels are content
+                    // under the finger, so scroll natural like the modals
+                    // (v0.31.35): pull DOWN → earlier rows. The 2x gain and
+                    // panel-scale correction stay.
                     val dyIf = dy * 2f / dockPanelScale.coerceAtLeast(0.5f)
-                    loop.panelScroll(dyIf.toInt())
+                    loop.panelScroll((-dyIf).toInt())
                 }
                 dragInModal && loop != null -> {
                     // Drag started inside the bank grid: scroll the modal
