@@ -130,6 +130,7 @@ private fun AppRootInner(
     val rightClickMode by settings.rightClickMode.collectAsStateWithLifecycle(initialValue = RightClickMode.LONG_PRESS)
     val showFps by settings.showFps.collectAsStateWithLifecycle(initialValue = false)
     val hideRoofs by settings.hideRoofs.collectAsStateWithLifecycle(initialValue = false)
+    val keepConnected by settings.keepConnected.collectAsStateWithLifecycle(initialValue = true)
     val debugTools by settings.debugTools.collectAsStateWithLifecycle(initialValue = false)
     val foldState by foldStateFlow(activity).collectAsStateWithLifecycle(initialValue = FoldState())
     val rootView = LocalView.current
@@ -148,6 +149,7 @@ private fun AppRootInner(
     LaunchedEffect(rightClickMode) { engine.rightClickMode = rightClickMode }
     LaunchedEffect(showFps) { engine.showFps = showFps }
     LaunchedEffect(hideRoofs) { engine.hideRoofs = hideRoofs }
+    LaunchedEffect(keepConnected) { engine.keepConnected = keepConnected }
     LaunchedEffect(debugTools) { engine.showDebugOverlay = debugTools }
     LaunchedEffect(foldState) {
         engine.posture.value = foldState.posture
@@ -217,6 +219,7 @@ private fun AppRootInner(
                 rightClickMode = rightClickMode,
                 showFps = showFps,
                 hideRoofs = hideRoofs,
+                keepConnected = keepConnected,
                 showDebug = debugTools,
                 uiScale = uiScale,
                 onSetUiScale = { v -> settings.setUiScale(v) },
@@ -232,6 +235,7 @@ private fun AppRootInner(
                 onSetRightClick = { m -> settings.setRightClickMode(m) },
                 onSetShowFps = { v -> settings.setShowFps(v) },
                 onSetHideRoofs = { v -> settings.setHideRoofs(v) },
+                onSetKeepConnected = { v -> settings.setKeepConnected(v) },
                 onSetDebug = { v -> settings.setDebugTools(v) },
             )
         }
@@ -306,6 +310,7 @@ private fun HomeScreen(
     rightClickMode: RightClickMode,
     showFps: Boolean,
     hideRoofs: Boolean,
+    keepConnected: Boolean,
     showDebug: Boolean,
     uiScale: Float,
     onSetUiScale: (Float) -> Unit,
@@ -316,6 +321,7 @@ private fun HomeScreen(
     onSetRightClick: (RightClickMode) -> Unit,
     onSetShowFps: (Boolean) -> Unit,
     onSetHideRoofs: (Boolean) -> Unit,
+    onSetKeepConnected: (Boolean) -> Unit,
     onSetDebug: (Boolean) -> Unit,
 ) {
     val status by engine.status.collectAsStateWithLifecycle(EngineStatus.DISCONNECTED)
@@ -485,6 +491,12 @@ private fun HomeScreen(
             SwitchRow("Keep screen awake", "while connected to a world", keepAwake, onSetKeepAwake)
             SwitchRow("Show fps", "in the game frame overlay", showFps, onSetShowFps)
             SwitchRow("Hide roofs", "clip roofs above your level", hideRoofs, onSetHideRoofs)
+            SwitchRow(
+                "Stay connected in background",
+                "keeps the world alive when the app is hidden; shows a notification",
+                keepConnected,
+                onSetKeepConnected,
+            )
             SwitchRow(
                 "Debug tools",
                 "world probe, bring-up check cards and input counters",

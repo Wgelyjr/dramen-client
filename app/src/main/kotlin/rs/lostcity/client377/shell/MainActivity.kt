@@ -51,6 +51,16 @@ class MainActivity : ComponentActivity() {
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
         settings = SettingsRepository(applicationContext)
+        // v1.1.4 (bug #44): the world keep-alive service needs app context;
+        // and on 13+ the ongoing notification needs POST_NOTIFICATIONS — an
+        // ungranted permission is harmless (service still runs, just unseen).
+        engine.appContext = applicationContext
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 37)
+        }
         // Audio: load the bundled soundfont off the main thread (a few MB of
         // assets + SF2 parse); idempotent, and the game queue tolerates it
         // arriving after the first packets (song fetch replays on arm).

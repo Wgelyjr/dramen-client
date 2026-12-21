@@ -41,6 +41,7 @@ class SettingsRepository(private val context: Context) {
         val RIGHT_CLICK = stringPreferencesKey("right_click_mode")
         val SHOW_FPS = booleanPreferencesKey("show_fps")
         val HIDE_ROOFS = booleanPreferencesKey("hide_roofs")
+        val KEEP_CONNECTED = booleanPreferencesKey("keep_connected")
         val ACCOUNT = stringPreferencesKey("account")
         val REMEMBER = booleanPreferencesKey("remember_account")
         val LOGIN_BLOB = stringPreferencesKey("login_blob")
@@ -73,6 +74,7 @@ class SettingsRepository(private val context: Context) {
     val showFps: Flow<Boolean> = data.map { it[Keys.SHOW_FPS] ?: false }
     /** Clip roofs above the player's level (v0.31.1 QoL toggle). */
     val hideRoofs: Flow<Boolean> = data.map { it[Keys.HIDE_ROOFS] ?: false }
+    val keepConnected: Flow<Boolean> = data.map { it[Keys.KEEP_CONNECTED] ?: true }
     val rememberedAccount: Flow<String?> = data.map { s -> if (s[Keys.REMEMBER] == true) s[Keys.ACCOUNT] else null }
     /** Bring-up diagnostics (world probe, phase cards, input counters); off by default. */
     val debugTools: Flow<Boolean> = data.map { it[Keys.DEBUG] ?: false }
@@ -125,6 +127,7 @@ class SettingsRepository(private val context: Context) {
     fun setShowFps(value: Boolean) = write { it[Keys.SHOW_FPS] = value }
 
     fun setHideRoofs(value: Boolean) = write { it[Keys.HIDE_ROOFS] = value }
+    fun setKeepConnected(value: Boolean) = write { it[Keys.KEEP_CONNECTED] = value }
 
     fun setDebugTools(value: Boolean) = write { it[Keys.DEBUG] = value }
 }

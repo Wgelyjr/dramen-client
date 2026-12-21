@@ -78,6 +78,34 @@ class GameEngine : ViewModel() {
             field = value
             worldLoop?.hideRoofs = value
         }
+
+    /**
+     * v1.1.4 (bug #44): "Stay connected in background". When on and a world
+     * session is live, [WorldKeepAliveService] runs so Android neither
+     * freezes the process nor restricts its network while backgrounded,
+     * keeping the world socket alive. [appContext] is wired by MainActivity;
+     * without it the keep-alive silently stays off (pre-world states).
+     */
+    @Volatile var appContext: android.content.Context? = null
+    @Volatile var keepConnected = true
+        set(value) {
+            field = value
+            syncKeepAlive()
+        }
+    @Volatile private var worldActive = false
+
+    private fun syncKeepAlive() {
+        val ctx = appContext ?: return
+        val intent = android.content.Intent(ctx, WorldKeepAliveService::class.java)
+        if (keepConnected && worldActive) {
+            // Android 12+ rejects FGS starts from the background; every call
+            // site here is foreground (login UI, resume-time reconnect), but
+            // a miss must never take the game down.
+            runCatching { ctx.startForegroundService(intent) }
+        } else {
+            runCatching { ctx.stopService(intent) }
+        }
+    }
     @Volatile var rightClickMode: RightClickMode = RightClickMode.LONG_PRESS
 
     val input = InputAdapter(
@@ -850,6 +878,8 @@ class GameEngine : ViewModel() {
             return
         }
         worldJob?.cancel()
+        worldActive = true
+        syncKeepAlive()
         lastServer = server
         lastUser = username
         lastPass = password
@@ -1233,6 +1263,8 @@ class GameEngine : ViewModel() {
     }
 
     fun stopWorld() {
+        worldActive = false
+        syncKeepAlive()
         worldJob?.cancel()
         worldJob = null
         watchdog?.interrupt()
