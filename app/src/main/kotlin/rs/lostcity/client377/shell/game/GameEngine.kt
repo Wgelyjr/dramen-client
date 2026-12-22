@@ -56,6 +56,26 @@ class GameEngine : ViewModel() {
 
     val status = MutableStateFlow(EngineStatus.DISCONNECTED)
     val probe = MutableStateFlow<ProbeResult?>(null)
+
+    /**
+     * v1.2.0: why the last login did not work (rejected code text from
+     * `LoginResult.describeCode`, connect failure, …). Surfaced ON the login
+     * screen (TS client's red `loginMes1`) instead of vanishing with the
+     * debug canvas label. Cleared when a new attempt starts / on success.
+     */
+    val lastLoginFailure = MutableStateFlow<String?>(null)
+
+    /** v1.2.0: current login/connect step for the form's progress row. */
+    val loginStep = MutableStateFlow<String?>(null)
+
+    /**
+     * v1.2.0 classic login: the 765×503 title backdrop (title.dat + titlebox
+     * through the ported Pix2D pipeline) + the `titlebutton` sprite, prepared
+     * by [warmUp] when the classic screen is enabled. Null until ready — the
+     * shell keeps showing the modern form and flips over instantly.
+     */
+    val classicTitle = MutableStateFlow<Bitmap?>(null)
+    val classicTitleButton = MutableStateFlow<Bitmap?>(null)
     val stats = MutableStateFlow(InputStats())
     val profile = MutableStateFlow(LayoutProfile.PHONE_PORTRAIT)
     val posture = MutableStateFlow(PostureInfo())
@@ -65,12 +85,17 @@ class GameEngine : ViewModel() {
     @Volatile var keepAwake = true
     @Volatile var showFps = false
 
+    /** v1.2.0: HUD keeps clear of bars/cutout (settings mirror). When off the
+     * canvas HUD uses the raw viewport (edge-to-edge chrome, user's call). */
+    @Volatile var notchDodge = true
+
+    /** v1.2.0: floating minimap dock side (settings mirror). */
+    @Volatile var minimapSide: rs.lostcity.client377.shell.data.MinimapSide =
+        rs.lostcity.client377.shell.data.MinimapSide.RIGHT
+
     /** v0.32.8: mirrors the hidden "debug tools" setting; gates the zone
      * readout + the placeholder's engineering readout (off by default). */
     @Volatile var showDebugOverlay = false
-
-    /** v1.1.0: interface scale (0.5-1.5); render thread re-sizes text paints. */
-    @Volatile var uiScale = 1f
 
     /** Settings mirror; applied live to the running world loop (v0.31.1). */
     @Volatile var hideRoofs = false
@@ -455,7 +480,8 @@ class GameEngine : ViewModel() {
         val h = labels.size * menuRowH + 4f
         val left = ax.coerceIn(8f, (surfaceW - w - 8f).coerceAtLeast(8f))
         val topP = ay.coerceIn(8f, (surfaceH - h - 8f).coerceAtLeast(8f))
-        dockMenuRect = RectF(left, topP, left + w, topP + h)
+        // v1.2.0: never under the floating minimap (same rule as the world menu).
+        dockMenuRect = clearingMenuRect(left, topP, w, h)
         dockMenu = labels
     }
 
@@ -504,6 +530,22 @@ class GameEngine : ViewModel() {
         var tw = 0f
         for (l in labels) tw = maxOf(tw, menuMeasure.measureText(l.replace(TAG_COLOUR, "")))
         return (tw + 44f).coerceIn(240f, maxOf(240f, maxW))
+    }
+
+    /**
+     * v1.2.0: a menu box nudged clear of the floating minimap (it draws on
+     * top and its taps win): below it, else above, else as-opened.
+     * LayoutMath.shiftClearing — unit-tested for the geometry.
+     */
+    private fun clearingMenuRect(left: Float, top: Float, w: Float, h: Float): RectF {
+        val box = RectF(left, top, left + w, top + h)
+        val map = minimapRect ?: return box
+        val f = rs.lostcity.client377.shell.fold.LayoutMath.shiftClearing(
+            rs.lostcity.client377.shell.fold.FloatRect(box.left, box.top, box.right, box.bottom),
+            rs.lostcity.client377.shell.fold.FloatRect(map.left, map.top, map.right, map.bottom),
+            surfaceH.toFloat(),
+        )
+        return RectF(f.left, f.top, f.right, f.bottom)
     }
 
     /** Row index (or -1) the surface point (x,y) covers in the open menu. */
@@ -624,7 +666,10 @@ class GameEngine : ViewModel() {
             var left = x
             val top = y
             if (left + w > dst.right) left = dst.right - w
-            worldMenuRect = RectF(left, top, left + w, top + items.size * menuRowH + 4f)
+            // v1.2.0: never open under the floating minimap — the map draws
+            // last and its taps win, so a menu row it covered was untappable
+            // (the "menus covered by the minimap" report).
+            worldMenuRect = clearingMenuRect(left, top, w, items.size * menuRowH + 4f)
             worldMenuHot = -1
             // TS draws menu row `menuNumEntries - 1` at the TOP of the popup
             // (row 0 at the bottom); render the same way so the top row is the
@@ -688,9 +733,16 @@ class GameEngine : ViewModel() {
      * round-trip (jag checksums) while the user reads the title, so the Play
      * tap logs in on a warm path. The checksums are cached for [startWorld].
      */
-    fun warmUp(server: String) {
+    fun warmUp(server: String, fetchTitleArt: Boolean = false, cacheDir: java.io.File? = null) {
         val host = WorldProbe.authority(server)
-        if (host.isBlank() || warmedHost == host) return
+        if (host.isBlank()) return
+        // v1.2.0: the classic login also wants the `title` jag; that fetch is
+        // host-scoped on its own so a later toggle re-warms without redoing
+        // the checksum round-trip.
+        if (fetchTitleArt && classicTitle.value == null && cacheDir != null) {
+            prepareClassicTitle(server, cacheDir)
+        }
+        if (warmedHost == host) return
         warmedHost = host
         scope.launch(Dispatchers.IO) {
             runCatching {
@@ -698,6 +750,62 @@ class GameEngine : ViewModel() {
             }.onSuccess {
                 if (it.size == 9) warmedCrcs = it to host
             }.onFailure { warmedHost = null }
+        }
+    }
+
+    /**
+     * v1.2.0 classic login: fetch ONLY the `title` master jag (crc-checked,
+     * disk-cached exactly like the world's masters dir) and compose the
+     * 765×503 backdrop + the `titlebutton` sprite through the ported Pix2D
+     * pipeline. Errors are silent — the shell just keeps the modern screen.
+     */
+    private fun prepareClassicTitle(server: String, cacheDir: java.io.File) {
+        val base = WorldProbe.httpBase(server)
+        if (base.isBlank()) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                val host = WorldProbe.authority(server)
+                val scoped = cacheDir.resolve(host.replace(':', '_').replace(Regex("[^A-Za-z0-9._-]"), "_"))
+                val masters = java.io.File(scoped, "masters").apply { mkdirs() }
+                val crcs = rs.lostcity.client377.game.net.CacheBootstrap.fetchCrcs(httpClient, base)
+                val master = rs.lostcity.client377.game.net.CacheBootstrap.fetchMaster(
+                    httpClient, base, "title", 1, crcs[1],
+                    java.io.File(masters, "master-title-1.bin"),
+                )
+                val jag = master.jagFile
+                var jp: IntArray? = null
+                var jw = 0
+                var jh = 0
+                val jpeg = jag.read("title.dat")
+                if (jpeg != null) {
+                    val src = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+                    if (src != null) {
+                        jw = src.width
+                        jh = src.height
+                        jp = IntArray(jw * jh).also { src.getPixels(it, 0, jw, 0, 0, jw, jh) }
+                        src.recycle()
+                    }
+                }
+                val px = rs.lostcity.client377.game.graphics.TitlePreview.renderBackdrop(jag, jp, jw, jh)
+                val argb = IntArray(px.size) { px[it] or 0xff000000.toInt() }
+                classicTitle.value = Bitmap.createBitmap(
+                    argb, rs.lostcity.client377.game.graphics.TitlePreview.WIDTH,
+                    rs.lostcity.client377.game.graphics.TitlePreview.HEIGHT,
+                    Bitmap.Config.ARGB_8888,
+                )
+                classicTitleButton.value = runCatching {
+                    val btn = rs.lostcity.client377.game.graphics.Pix8.depack(jag, "titlebutton")
+                    val out = IntArray(btn.wi * btn.hi) { i ->
+                        val c = btn.bpal.getOrElse(btn.data[i].toInt() and 0xff) { 0 }
+                        // index 0 = the classic transparent pen
+                        if ((btn.data[i].toInt() and 0xff) == 0) 0 else c or 0xff000000.toInt()
+                    }
+                    Bitmap.createBitmap(out, btn.wi, btn.hi, Bitmap.Config.ARGB_8888)
+                }.getOrNull()
+                GameLog.i("LC377", "classic title art ready (${master.rawBytes / 1024} KB jag)")
+            } catch (e: Exception) {
+                GameLog.i("LC377", "classic title art unavailable: ${e.message}")
+            }
         }
     }
 
@@ -783,9 +891,36 @@ class GameEngine : ViewModel() {
     @Volatile var widePopupSlot = -1
         private set
 
-    /** Status-bar / gesture-bar insets (surface px) for canvas-drawn HUD. */
+    /** Status-bar / gesture-bar / cutout insets (surface px) for canvas-drawn HUD. */
     @Volatile var contentTopInset = 0
     @Volatile var contentBottomInset = 0
+    @Volatile var contentLeftInset = 0
+    @Volatile var contentRightInset = 0
+
+    /**
+     * HUD safe rect (surface px): the canvas minus notch/bar insets when the
+     * notch-dodge setting is on (v1.2.0), the full canvas when off. All
+     * canvas-drawn HUD placement (minimap, rails, popups, chat) consumes this
+     * so a landscape cutout or rounded corner never eats interactive chrome.
+     */
+    fun hudSafeRect(canvasW: Int, canvasH: Int): rs.lostcity.client377.shell.fold.FloatRect =
+        if (notchDodge) {
+            rs.lostcity.client377.shell.fold.FloatRect(
+                contentLeftInset.toFloat(),
+                contentTopInset.toFloat(),
+                (canvasW - contentRightInset).coerceAtLeast(contentLeftInset).toFloat(),
+                (canvasH - contentBottomInset).coerceAtLeast(contentTopInset).toFloat(),
+            )
+        } else {
+            rs.lostcity.client377.shell.fold.FloatRect(0f, 0f, canvasW.toFloat(), canvasH.toFloat())
+        }
+
+    /** Top inset the HUD must respect under the current notch-dodge setting. */
+    val hudTopInset: Int get() = if (notchDodge) contentTopInset else 0
+
+    /** Bottom inset the HUD must respect under the current notch-dodge setting. */
+    val hudBottomInset: Int get() = if (notchDodge) contentBottomInset else 0
+
 
     /** Surface size (px) and the quantized world-viewport target it implies. */
     /** Last touch point + optional action label, for on-tap feedback. */
@@ -874,9 +1009,14 @@ class GameEngine : ViewModel() {
             // password"; passwords are never stored, so say so up front.
             GameLog.w("LC377", "startWorld refused: blank password for $username")
             worldStatus.value = "error: enter the account password (passwords are never stored)"
+            lastLoginFailure.value = "enter the account password (passwords are never stored)"
             status.value = EngineStatus.FAILED
             return
         }
+        // v1.2.0: a fresh attempt clears the previous verdict; the form shows
+        // the step instead of a silent black canvas while we work.
+        lastLoginFailure.value = null
+        loginStep.value = "logging in…"
         worldJob?.cancel()
         worldActive = true
         syncKeepAlive()
@@ -918,6 +1058,7 @@ class GameEngine : ViewModel() {
                     val since = android.os.SystemClock.elapsedRealtime() - lastStopAt
                     if (since < 1_200) {
                         worldStatus.value = "closing your previous session…"
+                        loginStep.value = "closing your previous session…"
                         kotlinx.coroutines.delay(1_200 - since)
                     }
                 }
@@ -929,6 +1070,7 @@ class GameEngine : ViewModel() {
                     )
                     GameLog.i("LC377", "login ok, loading zone…")
                     worldStatus.value = "loading zone…"
+                    loginStep.value = "loading zone…"
                     if (!loop.pumpToSpawn()) {
                         throw IllegalStateException("no spawn zone from the server")
                     }
@@ -945,6 +1087,8 @@ class GameEngine : ViewModel() {
                     }
                 }
                 worldStatus.value = "zone ${loop.centreZoneX},${loop.centreZoneZ}"
+                loginStep.value = null
+                lastLoginFailure.value = null
                 status.value = EngineStatus.CONNECTED
                 // Audio is best-effort and slow only on a cold cache: load
                 // `sounds.dat` + arm the .mid fetcher while frames already
@@ -1179,6 +1323,10 @@ class GameEngine : ViewModel() {
                 // on resume) — only the owning world may write the status.
                 if (worldLoop === loop || worldLoop == null) {
                     worldStatus.value = "error: ${e.message ?: e.javaClass.simpleName}"
+                    // v1.2.0: keep the reason for the login form (rejected
+                    // codes arrive here as describeCode text from GameLoop).
+                    lastLoginFailure.value = e.message ?: e.javaClass.simpleName
+                    loginStep.value = null
                     status.value = EngineStatus.FAILED
                 } else {
                     GameLog.i("LC377", "stale world failure ignored (a newer world owns the engine)")
@@ -1188,6 +1336,8 @@ class GameEngine : ViewModel() {
                 GameLog.e("LC377", "world job crashed (Error)", t)
                 if (worldLoop === loop || worldLoop == null) {
                     worldStatus.value = "error: ${t.javaClass.simpleName}: ${t.message}"
+                    lastLoginFailure.value = "${t.javaClass.simpleName}: ${t.message}"
+                    loginStep.value = null
                     status.value = EngineStatus.FAILED
                 } else {
                     GameLog.i("LC377", "stale world crash ignored (a newer world owns the engine)")
@@ -1223,7 +1373,10 @@ class GameEngine : ViewModel() {
         // ghost over immediately — the world streams in seconds.
         var reconnectTried = reconnectFirst
         var fellBack = false
-        if (reconnectFirst) worldStatus.value = "taking over your session…"
+        if (reconnectFirst) {
+            worldStatus.value = "taking over your session…"
+            loginStep.value = "taking over your session…"
+        }
         while (true) {
             val reconnect = reconnectTried
             try {
@@ -1237,18 +1390,21 @@ class GameEngine : ViewModel() {
                     reconnectTried = false
                     fellBack = true
                     worldStatus.value = "logging in…"
+                    loginStep.value = "logging in…"
                     continue
                 }
                 if (!rejected5(e) || attempt >= 12) throw e
                 if (!reconnectTried) {
                     reconnectTried = true
                     worldStatus.value = "taking over your previous session…"
+                    loginStep.value = "taking over your previous session…"
                     continue
                 }
                 attempt++
                 worldStatus.value =
                     "world is closing your previous session…" +
                     " retry $attempt/12 (up to ~1 min)"
+                loginStep.value = worldStatus.value
                 // quick first retries: a mid-logout flush usually clears in
                 // well under a second (the old flat 6 s made re-login crawl)
                 kotlinx.coroutines.delay(
@@ -1288,6 +1444,7 @@ class GameEngine : ViewModel() {
         dockMenu = emptyList()
         dockMenuRect = null
         worldStatus.value = null
+        loginStep.value = null
         status.value = EngineStatus.DISCONNECTED
     }
 
@@ -1452,11 +1609,6 @@ class GameEngine : ViewModel() {
             isFilterBitmap = false
             isAntiAlias = false
         }
-        // v1.1.0: every textPaint registers its base size here so the
-        // interface-scale slider can resize all canvas text together.
-        private val scalableText = ArrayList<Pair<Paint, Float>>(16)
-        private var lastTextScale = 0f
-
         private val titlePaint = textPaint(28f, COLOR_GREEN)
         private val labelPaint = textPaint(15f, COLOR_TEXT)
         private val detailPaint = textPaint(13f, COLOR_DIM)
@@ -1554,7 +1706,6 @@ class GameEngine : ViewModel() {
                 }
                 try {
                     canvas.drawColor(Color.BLACK)
-                    syncTextScale()
                     val world = worldBitmap
                     if (world != null) {
                         drawWorld(canvas, world)
@@ -1649,6 +1800,10 @@ class GameEngine : ViewModel() {
             // shrinks" and the viewport adoption is now hitch-free (v0.31.5).
             canvas.drawBitmap(world, null, dst, blitPaint)
             worldDst = dst
+            // v1.2.0: the minimap rect is computed FIRST — chrome, popups and
+            // menus dodge it (it draws last and its taps win, so nothing may
+            // hide under it), for either dock side.
+            miniRectThisFrame = miniMapRect(canvas, dst)
             val dockTop = dst.bottom.coerceAtMost(canvas.height.toFloat())
             if (dockTop < canvas.height) {
                 // v0.31.17 (user): the dialogue rides the dock's CHAT BOX, not
@@ -1678,26 +1833,58 @@ class GameEngine : ViewModel() {
             drawDockMenu(canvas)
             drawTouchFx(canvas)
             drawTargetHint(canvas)
-            drawMiniMap(canvas, dst)
+            drawMiniMap(canvas, miniRectThisFrame)
             // v0.32.8: the zone readout is a debug aid — off by default
             // (user: strip debug elements); the hidden debug-tools switch
             // re-enables it for device work.
             if (showDebugOverlay) {
-                worldStatus.value?.let { canvas.drawText(it, 24f, 30f + contentTopInset, detailPaint) }
+                worldStatus.value?.let { canvas.drawText(it, 24f, 30f + hudTopInset, detailPaint) }
             }
         }
 
         private var miniBitmap: Bitmap? = null
 
+        /** The frame's minimap rect (null = no widget yet); popups dodge it. */
+        var miniRectThisFrame: RectF? = null
+            private set
+
         /**
-         * The TS minimap floated at the world's TOP-RIGHT (user ask v0.31.27,
-         * all configs; the phone has no side screen): rotating map + compass
-         * + dots, ~a quarter of the screen wide, tap walks (TS minimap click).
+         * Widget rect per frame: scaled dial docked to the configured side's
+         * top corner (v1.2.0 LEFT|RIGHT setting; v0.31.27 was TOP-RIGHT only)
+         * inside the notch-dodge safe rect, so the disc AND the compass
+         * square riding the frame's top-left corner (frame px 0..33) never
+         * hide behind a rounded screen corner or the display cutout. Pure
+         * math lives in LayoutMath.minimapRectFor (unit-tested).
+         */
+        private fun miniMapRect(canvas: Canvas, dst: RectF): RectF? {
+            val loop = worldLoop ?: return null
+            if (!loop.miniDrawn) return null
+            val isWide = rs.lostcity.client377.shell.fold.LayoutMath.isWideLayout(canvas.width, canvas.height)
+            val railDodge = if (isWide) minOf(canvas.width * 0.075f, 96f) + 16f else 34f
+            val r = rs.lostcity.client377.shell.fold.LayoutMath.minimapRectFor(
+                canvas.width,
+                canvas.height,
+                rs.lostcity.client377.shell.fold.FloatRect(
+                    dst.left, dst.top, dst.right, dst.bottom,
+                ),
+                minimapSide == rs.lostcity.client377.shell.data.MinimapSide.RIGHT,
+                hudSafeRect(canvas.width, canvas.height),
+                isWide,
+                railDodge,
+            )
+            return RectF(r.left, r.top, r.right, r.bottom)
+        }
+
+        /**
+         * The TS minimap floated over the world's top corner (user ask
+         * v0.31.27; side selectable since v1.2.0): rotating map + compass +
+         * dots, ~a quarter of the screen wide, tap walks (TS minimap click).
          */
         private fun drawMiniMap(
             canvas: Canvas,
-            dst: RectF,
+            r: RectF?,
         ) {
+            if (r == null) return
             val loop = worldLoop ?: return
             if (!loop.miniDrawn) return
             val frame = loop.miniMap.frame
@@ -1714,21 +1901,14 @@ class GameEngine : ViewModel() {
                 rs.lostcity.client377.game.client.MiniMap.FRAME_W,
                 rs.lostcity.client377.game.client.MiniMap.FRAME_H,
             )
-            val isWide = rs.lostcity.client377.shell.fold.LayoutMath.isWideLayout(canvas.width, canvas.height)
             // v0.31.41 (user: "minimap ~50% larger diameter"): 0.19→0.285
             // portrait, 0.14→0.21 wide. Tap routing scales with the rect,
             // so navigation follows; the compass now sits fully inside the
             // clip too (below), so the widget reads as disc + compass.
-            val mw = canvas.width * (if (isWide) MINIMAP_WIDE else MINIMAP_PORTRAIT)
-            val mh = mw * rs.lostcity.client377.game.client.MiniMap.FRAME_H /
-                rs.lostcity.client377.game.client.MiniMap.FRAME_W
-            // v0.31.27 (user): TOP-RIGHT in every config. Dodge the display
-            // corner; on the wide layout also dodge the floating right rail
-            // so the map never steals a rail tap.
-            val railDodge = if (isWide) minOf(canvas.width * 0.075f, 96f) + 16f else 34f
-            val ox = dst.right - mw - railDodge
-            val oy = dst.top + contentTopInset + 16f
-            val r = RectF(ox, oy, ox + mw, oy + mh)
+            val ox = r.left
+            val oy = r.top
+            val mw = r.width()
+            val mh = r.height()
             minimapRect = r
             // Circular viewport (user-approved look): the shell clips the
             // widget to the dial oval — the disc floats over the world
@@ -1934,9 +2114,9 @@ class GameEngine : ViewModel() {
             // status line; sized to its lines, not half the screen) ---------
             val railW0 = minOf(w * 0.075f, 96f)
             val chatBand = RectF(
-                railW0 + 20f, contentTopInset + 44f,
+                railW0 + 20f, hudTopInset + 44f,
                 (railW0 + 20f + (w * 0.40f)).coerceAtMost(w - railW0 - 40f),
-                contentTopInset + 44f + 208f,
+                hudTopInset + 44f + 208f,
             )
             drawChatOverlay(canvas, chatBand, asBand = true)
 
@@ -1953,7 +2133,7 @@ class GameEngine : ViewModel() {
             val icons = dock.tabIcons(loop, st)
             val railW = railW0
             val rects = arrayOfNulls<RectF>(15)
-            val top0 = contentTopInset + 16f
+            val top0 = hudTopInset + 16f
             val slotH = (h - top0 - 16f) / 7f
             for (slot in 0 until 15) {
                 if (slot == 7) continue
@@ -2032,21 +2212,28 @@ class GameEngine : ViewModel() {
             val quickH = minOf(84f, h * 0.11f)
             val reserveQuick = if (inv != null) quickH + 8f else 6f
             val innerW = (w - 2f * (railW + 20f)).coerceAtLeast(240f)
-            val minTop = (contentTopInset + 44f + 208f + 10f).coerceAtMost(h * 0.40f)
-            // A RIGHT-rail popup also starts below the floating minimap (it
-            // draws last and its tap wins, so nothing may hide under it).
-            val mapBottom =
-                if (!leftRail) {
-                    (
-                        contentTopInset + 16f +
-                            w * MINIMAP_WIDE * rs.lostcity.client377.game.client.MiniMap.FRAME_H /
-                            rs.lostcity.client377.game.client.MiniMap.FRAME_W + 12f
-                        ).coerceAtMost(h * 0.55f)
-                } else {
-                    0f
-                }
-            val effTop = maxOf(minTop, mapBottom)
-            val maxBoxH = (h - 12f - effTop).coerceAtLeast(h * 0.40f)
+            val minTop = (hudTopInset + 44f + 208f + 10f).coerceAtMost(h * 0.40f)
+            // v1.2.0 (skill-guide fix): the plate dodges the floating minimap
+            // on EITHER rail side — it draws last and its taps win, so
+            // nothing may hide under it. The old rule only moved RIGHT-rail
+            // popups and capped the dodge (`coerceAtMost(h*0.55)`), so a
+            // tall left-anchored panel (the skill guide on fold-inner
+            // screens) grew up into the map. Geometry now comes from the
+            // frame's actual map rect via LayoutMath.popupMinTop (tested).
+            val map = miniRectThisFrame
+            val boxMaxW = minOf(innerW, 560f)
+            val effTop = rs.lostcity.client377.shell.fold.LayoutMath.popupMinTop(
+                minTop,
+                map?.let {
+                    rs.lostcity.client377.shell.fold.FloatRect(it.left, it.top, it.right, it.bottom)
+                },
+                if (leftRail) railW + 16f else w - railW - 16f - boxMaxW,
+                if (leftRail) railW + 16f + boxMaxW else w - railW - 16f,
+            )
+            // Floor kept small: the old 40%-of-canvas floor could force the
+            // plate back over the map on short screens; 80px is just enough
+            // to stay drawable.
+            val maxBoxH = (h - 12f - effTop).coerceAtLeast(80f)
             var scale = 1f
             var pw = 0f
             var ph = 0f
@@ -2348,7 +2535,7 @@ class GameEngine : ViewModel() {
                 }
                 return
             }
-            val bottom = dst.bottom - contentBottomInset
+            val bottom = dst.bottom - hudBottomInset
             val wrapped = wrapChat(lines, chatPaint, dst.width() - 2f * pad)
             var y = bottom - pad - lh * (wrapped.size - 1)
             for (line in wrapped) {
@@ -2372,15 +2559,6 @@ class GameEngine : ViewModel() {
             textSize = size
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
             isAntiAlias = true
-            scalableText += this to size
-        }
-
-        /** Apply [GameEngine.uiScale] to every registered text paint (no-op when unchanged). */
-        fun syncTextScale() {
-            val f = this@GameEngine.uiScale.coerceIn(0.5f, 1.5f)
-            if (f == lastTextScale) return
-            lastTextScale = f
-            scalableText.forEach { entry -> entry.first.textSize = entry.second * f }
         }
 
         private fun sleepQuietly(ms: Long) {
@@ -2390,6 +2568,11 @@ class GameEngine : ViewModel() {
                 interrupt()
             }
         }
+    }
+
+    /** v1.2.0: the form clears its failure text on the next keystroke. */
+    fun clearLoginFailure() {
+        lastLoginFailure.value = null
     }
 
     /** Send public chat from the shell IME dialog (v0.29 S1); no-op pre-world. */
@@ -2415,11 +2598,7 @@ class GameEngine : ViewModel() {
         const val CHAT_TAB = 14 // shell-only slot under music: opens the chat composer
         const val LOGOUT_TAB = 10 // was logout panel — disconnects to the title
 
-        /** Minimap width as a fraction of the canvas (slimmer on wide screens). */
-        const val MINIMAP_WIDE = 0.21f
-
-        /** …portrait dial (both v0.31.41, user's +50% ask). */
-        const val MINIMAP_PORTRAIT = 0.285f
+        // Minimap size fractions moved to LayoutMath (v1.2.0 placement math).
 
         /** RS colour tags (`@red@`) stripped for canvas text. */
         private val TAG_COLOUR = Regex("@[a-z0-9]{3}@")

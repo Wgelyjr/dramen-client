@@ -14,10 +14,15 @@ object TitlePreview {
     const val HEIGHT = 503
 
     /**
+     * Classic login backdrop (v1.2.0): the TS title screen composition —
+     * `title.dat` JPEG, `titlebox` and `logo` — with NO demo text, so the
+     * shell can overlay the login state machine on top. The debug
+     * [render] card keeps its signature lines via [render].
+     *
      * @param jag the `title` category master.
      * @param titleJpeg decoded `title.dat` (0xRRGGBB rows) or null.
      */
-    fun render(jag: JagFile, titleJpeg: IntArray? = null, jpegWidth: Int = 0, jpegHeight: Int = 0): IntArray {
+    fun renderBackdrop(jag: JagFile, titleJpeg: IntArray? = null, jpegWidth: Int = 0, jpegHeight: Int = 0): IntArray {
         val buffer = IntArray(WIDTH * HEIGHT)
         Pix2D.setPixels(buffer, WIDTH, HEIGHT)
         Pix2D.cls()
@@ -33,14 +38,22 @@ object TitlePreview {
         runCatching { Pix32.depack(jag, "logo") }.onSuccess { logo ->
             logo.plotSprite((WIDTH - logo.owi) / 2, (HEIGHT - logo.ohi) / 2 + 20)
         }
+        return buffer
+    }
 
+    /**
+     * @param jag the `title` category master.
+     * @param titleJpeg decoded `title.dat` (0xRRGGBB rows) or null.
+     */
+    fun render(jag: JagFile, titleJpeg: IntArray? = null, jpegWidth: Int = 0, jpegHeight: Int = 0): IntArray {
+        val buffer = renderBackdrop(jag, titleJpeg, jpegWidth, jpegHeight)
+        Pix2D.setPixels(buffer, WIDTH, HEIGHT)
         runCatching {
             val b12 = PixFont.depack(jag, "b12_full", false)
             val q8 = PixFont.depack(jag, "q8_full", true)
             b12.centreStringTag("@whi|kotlin client for @yel|lostcity 377", WIDTH / 2, HEIGHT / 2 + 60, Colour.WHITE, true)
             q8.centreString("native renderer · phase 2", WIDTH / 2, HEIGHT / 2 + 78, 0xb0b0b0)
         }
-
         return buffer
     }
 

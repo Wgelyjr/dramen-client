@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,12 +31,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,21 +44,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +75,7 @@ import rs.lostcity.client377.game.net.LoginSession
 import rs.lostcity.client377.game.graphics.TitlePreview
 import rs.lostcity.client377.shell.MainActivity
 import rs.lostcity.client377.shell.BuildConfig
+import rs.lostcity.client377.shell.data.MinimapSide
 import rs.lostcity.client377.shell.data.RightClickMode
 import rs.lostcity.client377.shell.data.SettingsRepository
 import rs.lostcity.client377.shell.fold.HingeAxis
@@ -95,20 +94,13 @@ import rs.lostcity.client377.shell.net.WorldProbe
  * actual per-profile interface layouts arrive with the phase-5 port.
  */
 /**
- * Density wrapper for the interface-scale setting (v1.1.0): one slider,
- * 50-150% of the default size, applied to the entire Compose tree by
- * scaling [LocalDensity]; the render thread mirrors it for canvas text.
+ * Shell root entry. v1.2.0: the interface-scale option was removed — the
+ * whole UI renders at native size (the slider taught us 2003 chrome wants
+ * exactly one scale).
  */
 @Composable
 fun AppRoot(activity: MainActivity, settings: SettingsRepository, engine: GameEngine) {
-    val base = LocalDensity.current
-    val uiScale by settings.uiScale.collectAsStateWithLifecycle(initialValue = 1f)
-    LaunchedEffect(uiScale) { engine.uiScale = uiScale }
-    CompositionLocalProvider(
-        LocalDensity provides Density(base.density * uiScale, base.fontScale * uiScale),
-    ) {
-        AppRootInner(activity, settings, engine, uiScale)
-    }
+    AppRootInner(activity, settings, engine)
 }
 
 @Composable
@@ -116,7 +108,6 @@ private fun AppRootInner(
     activity: MainActivity,
     settings: SettingsRepository,
     engine: GameEngine,
-    uiScale: Float,
 ) {
     val scope = rememberCoroutineScope()
 
@@ -132,6 +123,9 @@ private fun AppRootInner(
     val hideRoofs by settings.hideRoofs.collectAsStateWithLifecycle(initialValue = false)
     val keepConnected by settings.keepConnected.collectAsStateWithLifecycle(initialValue = true)
     val debugTools by settings.debugTools.collectAsStateWithLifecycle(initialValue = false)
+    val classicLogin by settings.classicLogin.collectAsStateWithLifecycle(initialValue = false)
+    val notchDodge by settings.notchDodge.collectAsStateWithLifecycle(initialValue = true)
+    val minimapSide by settings.minimapSide.collectAsStateWithLifecycle(initialValue = MinimapSide.RIGHT)
     val foldState by foldStateFlow(activity).collectAsStateWithLifecycle(initialValue = FoldState())
     val rootView = LocalView.current
 
@@ -151,6 +145,8 @@ private fun AppRootInner(
     LaunchedEffect(hideRoofs) { engine.hideRoofs = hideRoofs }
     LaunchedEffect(keepConnected) { engine.keepConnected = keepConnected }
     LaunchedEffect(debugTools) { engine.showDebugOverlay = debugTools }
+    LaunchedEffect(notchDodge) { engine.notchDodge = notchDodge }
+    LaunchedEffect(minimapSide) { engine.minimapSide = minimapSide }
     LaunchedEffect(foldState) {
         engine.posture.value = foldState.posture
         engine.hingeRect = foldState.hingeBounds
@@ -176,20 +172,37 @@ private fun AppRootInner(
         var editingServer by rememberSaveable { mutableStateOf(false) }
         val srv = server
 
-        // If the world dies while in game (engine closed the socket, login
-        // failure…), fall back to the title instead of a dead game screen.
+        // v1.2.0: a failure releases the half-dead session wherever it
+        // happens — mid-game it falls back to the title, from the form it
+        // stays put so the reason (engine.lastLoginFailure) reads on-screen.
         LaunchedEffect(engineStatus, inGame) {
-            if (inGame && engineStatus == EngineStatus.FAILED) {
+            if (engineStatus == EngineStatus.FAILED) {
                 engine.stopWorld()
                 inGame = false
             }
         }
 
-        // Pre-warm the world connection while the title is up (jag checksums
-        // + OkHttp cold start), so the Play tap logs in on a warm path.
-        LaunchedEffect(srv, editingServer, inGame) {
-            if (!srv.isNullOrBlank() && !editingServer && !inGame) engine.warmUp(srv)
+        // v1.2.0: GameScreen only takes over once the world is actually up —
+        // while CONNECTING the form itself shows step + cancel.
+        LaunchedEffect(engineStatus, editingServer) {
+            if (!inGame && !editingServer && engineStatus == EngineStatus.CONNECTED) {
+                inGame = true
+            }
         }
+
+        // Pre-warm the world connection while the title is up (jag checksums
+        // + OkHttp cold start), so the Play tap logs in on a warm path. With
+        // the classic screen on, also prefetch its `title` jag (v1.2.0).
+        LaunchedEffect(srv, editingServer, inGame, classicLogin) {
+            if (!srv.isNullOrBlank() && !editingServer && !inGame) {
+                engine.warmUp(srv, classicLogin, activity.cacheDir)
+            }
+        }
+
+        // Classic title screen art (prefetched above); the modern form keeps
+        // showing until the backdrop lands, then the flip is instant.
+        val classicBackdrop by engine.classicTitle.collectAsStateWithLifecycle(initialValue = null)
+        val classicButton by engine.classicTitleButton.collectAsStateWithLifecycle(initialValue = null)
 
         when {
             srv.isNullOrBlank() || editingServer -> FirstRunScreen(
@@ -208,6 +221,22 @@ private fun AppRootInner(
                 inGame = false
             })
 
+            classicLogin && classicBackdrop != null -> ClassicTitleScreen(
+                backdrop = requireNotNull(classicBackdrop),
+                buttonSprite = classicButton,
+                server = srv,
+                rememberedAccount = remembered,
+                rememberedPassword = rememberedPass,
+                engine = engine,
+                onPlay = { user, pass, remember ->
+                    settings.setAccount(user, remember)
+                    if (remember) settings.saveLogin(user, pass)
+                    engine.startWorld(srv, user, pass, activity.cacheDir)
+                },
+                onCancelLogin = { engine.stopWorld() },
+                onUseModern = { settings.setClassicLogin(false) },
+            )
+
             else -> HomeScreen(
                 server = srv,
                 rememberedAccount = remembered,
@@ -221,14 +250,16 @@ private fun AppRootInner(
                 hideRoofs = hideRoofs,
                 keepConnected = keepConnected,
                 showDebug = debugTools,
-                uiScale = uiScale,
-                onSetUiScale = { v -> settings.setUiScale(v) },
+                classicLogin = classicLogin,
+                notchDodge = notchDodge,
+                minimapSide = minimapSide,
+                classicReady = classicBackdrop != null,
                 onPlay = { user, pass, remember ->
                     settings.setAccount(user, remember)
                     if (remember) settings.saveLogin(user, pass)
                     engine.startWorld(srv, user, pass, activity.cacheDir)
-                    inGame = true
                 },
+                onCancelLogin = { engine.stopWorld() },
                 onProbe = { engine.probeWorld(srv) },
                 onEditServer = { editingServer = true },
                 onSetKeepAwake = { v -> settings.setKeepAwake(v) },
@@ -237,6 +268,9 @@ private fun AppRootInner(
                 onSetHideRoofs = { v -> settings.setHideRoofs(v) },
                 onSetKeepConnected = { v -> settings.setKeepConnected(v) },
                 onSetDebug = { v -> settings.setDebugTools(v) },
+                onSetClassicLogin = { v -> settings.setClassicLogin(v) },
+                onSetNotchDodge = { v -> settings.setNotchDodge(v) },
+                onSetMinimapSide = { v -> settings.setMinimapSide(v) },
             )
         }
     }
@@ -312,9 +346,12 @@ private fun HomeScreen(
     hideRoofs: Boolean,
     keepConnected: Boolean,
     showDebug: Boolean,
-    uiScale: Float,
-    onSetUiScale: (Float) -> Unit,
+    classicLogin: Boolean,
+    notchDodge: Boolean,
+    minimapSide: MinimapSide,
+    classicReady: Boolean,
     onPlay: (username: String, password: String, remember: Boolean) -> Unit,
+    onCancelLogin: () -> Unit,
     onProbe: () -> Unit,
     onEditServer: () -> Unit,
     onSetKeepAwake: (Boolean) -> Unit,
@@ -323,18 +360,49 @@ private fun HomeScreen(
     onSetHideRoofs: (Boolean) -> Unit,
     onSetKeepConnected: (Boolean) -> Unit,
     onSetDebug: (Boolean) -> Unit,
+    onSetClassicLogin: (Boolean) -> Unit,
+    onSetNotchDodge: (Boolean) -> Unit,
+    onSetMinimapSide: (MinimapSide) -> Unit,
 ) {
     val status by engine.status.collectAsStateWithLifecycle(EngineStatus.DISCONNECTED)
     val probe by engine.probe.collectAsStateWithLifecycle(null)
+    // v1.2.0: the failure reason and the in-progress step now live ON the
+    // form (they used to be debug-canvas-only — a wrong password was a
+    // silent bounce back to the title).
+    val loginStep by engine.loginStep.collectAsStateWithLifecycle(null)
+    val loginFailure by engine.lastLoginFailure.collectAsStateWithLifecycle(null)
 
     var username by rememberSaveable { mutableStateOf(rememberedAccount.orEmpty()) }
     var password by rememberSaveable { mutableStateOf("") }
     var remember by rememberSaveable { mutableStateOf(!rememberedAccount.isNullOrBlank()) }
     var signInError by rememberSaveable { mutableStateOf<String?>(null) }
+    var showPass by rememberSaveable { mutableStateOf(false) }
+    val passField = remember { FocusRequester() }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     // Keystore decrypt finishes after first frame; fill the field once.
     LaunchedEffect(rememberedPassword) {
         if (!rememberedPassword.isNullOrEmpty() && password.isEmpty()) password = rememberedPassword
     }
+
+    fun clearErrors() {
+        if (signInError != null) signInError = null
+        engine.clearLoginFailure()
+    }
+
+    fun submit() {
+        val u = username.trim()
+        signInError = validateLogin(u, password)
+        if (signInError == null) {
+            keyboard?.hide()
+            onPlay(u, password, remember)
+        }
+    }
+
+    val openUrl = rememberOpenUrl()
+    val connecting = status == EngineStatus.CONNECTING
+    // v1.2.0: open-fold / landscape get the two-column form (plan §3) — the
+    // profile was already computed here and previously ignored.
+    val twoCol = profile == LayoutProfile.FOLD_EXPANDED || profile == LayoutProfile.PHONE_LANDSCAPE
 
     Column(
         modifier = Modifier
@@ -354,165 +422,387 @@ private fun HomeScreen(
             )
             Box(Modifier.weight(1f))
             Text("v${BuildConfig.VERSION_NAME}", color = LostTextDim, fontSize = 12.sp)
+            // v1.2.0 corner affordance: flip over to the classic title login.
+            TextButton(onClick = { onSetClassicLogin(true) }, enabled = classicReady) {
+                Text(
+                    if (classicReady) "classic" else "classic (art loading…)",
+                    color = LostTextDim,
+                    fontSize = 12.sp,
+                )
+            }
         }
 
-        ShellCard {
-            InfoRow("server", server) {
-                TextButton(onClick = onEditServer) { Text("change", fontSize = 13.sp) }
-            }
-            InfoRow("world", status.name.lowercase(), statusColor(status))
+        val formCol: @Composable ColumnScope.() -> Unit = {
+            ServerCard(server, status, probe, showDebug, profile, foldState, onProbe, onEditServer)
+            SignInCard(
+                username = username,
+                password = password,
+                remember = remember,
+                showPass = showPass,
+                connecting = connecting,
+                loginStep = loginStep,
+                error = signInError ?: loginFailure,
+                serverHost = WorldProbe.authority(server),
+                passField = passField,
+                onUsername = { username = it; clearErrors() },
+                onPassword = { password = it; clearErrors() },
+                onRemember = { remember = it },
+                onTogglePass = { showPass = !showPass },
+                onSubmit = { submit() },
+                onCancelLogin = onCancelLogin,
+                onCreateAccount = { openUrl(WorldProbe.httpBase(server)) },
+            )
             if (showDebug) {
-                InfoRow("layout profile", profile.name)
-                InfoRow("device posture", postureText(foldState.posture.hinge, foldState.posture.halfOpen))
-                TextButton(onClick = onProbe) {
-                    Text(
-                        when {
-                            probe?.pending == true -> "probing..."
-                            probe == null -> "probe world"
-                            probe?.error != null -> "probe: ${probe?.error}"
-                            else -> "probe: http=${probe?.httpOk} ws=${probe?.wsOk} ${probe?.latencyMs}ms"
-                        },
-                        color = LostGreen,
-                        fontSize = 13.sp,
-                    )
-                }
-                if (probe?.pending == true) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        color = LostGreen,
-                        trackColor = LostSurfaceVariant,
-                    )
-                }
+                CacheCard(server = server, engine = engine)
+                LoginSessionCard(server = server)
+                MapBuildCard(server = server)
+                TitlePreviewCard(engine = engine)
             }
         }
-
-        ShellCard {
-            Text(
-                "sign in to a 2003 server",
-                color = LostGreen,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
+        val sideCol: @Composable ColumnScope.() -> Unit = {
+            DisplayCard(
+                classicLogin,
+                notchDodge,
+                minimapSide,
+                classicReady,
+                onSetClassicLogin,
+                onSetNotchDodge,
+                onSetMinimapSide,
             )
-            Text(
-                "Dramen speaks the old-school login protocol; accounts are created on the fly. " +
-                    "Blank username + password = the dev account (empty credentials).",
-                color = LostTextDim,
-                fontSize = 12.sp,
-            )
-            OutlinedTextField(
-                value = username,
-                onValueChange = { username = it },
-                label = { Text("username (account name)") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("password") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            SwitchRow(
-                "remember",
-                "saves the login, sealed with the Android Keystore (one tap next visit)",
-                remember,
-            ) { remember = it }
-            Button(
-                onClick = {
-                    val u = username.trim()
-                    signInError = when {
-                        u.isNotBlank() && password.isEmpty() ->
-                            "enter the account password too (or tap remember to keep it)"
-                        u.length > 12 ->
-                            "account names are 1-12 characters (engine rule)"
-                        else -> null
-                    }
-                    if (signInError == null) onPlay(u, password, remember)
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(if (username.isBlank()) "Play (dev account)" else "Play")
-            }
-            signInError?.let { Text(it, color = LostRed, fontSize = 12.sp) }
-        }
-
-        if (showDebug) {
-            CacheCard(server = server, engine = engine)
-
-            LoginSessionCard(server = server)
-
-            MapBuildCard(server = server)
-
-            TitlePreviewCard(engine = engine)
-        }
-
-        ShellCard {
-            Text(
-                "touch settings",
-                color = LostGreen,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-            )
-            // v1.1.0: interface scale — 50-150% of the default UI size.
-            Text(
-                "UI scale — ${(uiScale * 100).roundToInt()}%",
-                color = LostText,
-                fontSize = 16.sp,
-            )
-            Text(
-                "login, settings and in-game text; the 2003 interface panels keep their native pixels",
-                color = LostTextDim,
-                fontSize = 12.sp,
-            )
-            Slider(
-                value = uiScale,
-                onValueChange = onSetUiScale,
-                valueRange = 0.5f..1.5f,
-                steps = 19,
-            )
-            SwitchRow(
-                "Right click: long press",
-                "450ms hold on the game frame",
-                rightClickMode == RightClickMode.LONG_PRESS,
-            ) { onSetRightClick(RightClickMode.LONG_PRESS) }
-            SwitchRow(
-                "Right click: two-finger tap",
-                "tap with two fingers together",
-                rightClickMode == RightClickMode.TWO_FINGER,
-            ) { onSetRightClick(RightClickMode.TWO_FINGER) }
-            SwitchRow("Keep screen awake", "while connected to a world", keepAwake, onSetKeepAwake)
-            SwitchRow("Show fps", "in the game frame overlay", showFps, onSetShowFps)
-            SwitchRow("Hide roofs", "clip roofs above your level", hideRoofs, onSetHideRoofs)
-            SwitchRow(
-                "Stay connected in background",
-                "keeps the world alive when the app is hidden; shows a notification",
+            ControlsCard(
+                keepAwake,
+                rightClickMode,
+                showFps,
+                hideRoofs,
                 keepConnected,
-                onSetKeepConnected,
-            )
-            SwitchRow(
-                "Debug tools",
-                "world probe, bring-up check cards and input counters",
                 showDebug,
+                onSetKeepAwake,
+                onSetRightClick,
+                onSetShowFps,
+                onSetHideRoofs,
+                onSetKeepConnected,
                 onSetDebug,
             )
-            val ctx = androidx.compose.ui.platform.LocalContext.current
-            var exportMsg by remember { mutableStateOf<String?>(null) }
-            TextButtonRow(
-                "Export game logs",
-                exportMsg ?: "save this session's log + logcat to Downloads",
+        }
+
+        if (twoCol) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Thread {
-                    val msg = rs.lostcity.client377.shell.GameLog.export(ctx)
-                    exportMsg = msg
-                }.start()
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    content = formCol,
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    content = sideCol,
+                )
+            }
+        } else {
+            formCol()
+            sideCol()
+        }
+    }
+}
+
+/** Server + world status card (with the debug probe strip) — v1.2.0 extract. */
+@Composable
+private fun ServerCard(
+    server: String,
+    status: EngineStatus,
+    probe: rs.lostcity.client377.shell.net.ProbeResult?,
+    showDebug: Boolean,
+    profile: LayoutProfile,
+    foldState: FoldState,
+    onProbe: () -> Unit,
+    onEditServer: () -> Unit,
+) {
+    ShellCard {
+        InfoRow("server", server) {
+            TextButton(onClick = onEditServer) { Text("change", fontSize = 13.sp) }
+        }
+        InfoRow("world", status.name.lowercase(), statusColor(status))
+        if (showDebug) {
+            InfoRow("layout profile", profile.name)
+            InfoRow("device posture", postureText(foldState.posture.hinge, foldState.posture.halfOpen))
+            TextButton(onClick = onProbe) {
+                Text(
+                    when {
+                        probe?.pending == true -> "probing..."
+                        probe == null -> "probe world"
+                        probe?.error != null -> "probe: ${probe?.error}"
+                        else -> "probe: http=${probe?.httpOk} ws=${probe?.wsOk} ${probe?.latencyMs}ms"
+                    },
+                    color = LostGreen,
+                    fontSize = 13.sp,
+                )
+            }
+            if (probe?.pending == true) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    color = LostGreen,
+                    trackColor = LostSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The sign-in card (v1.2.0): keyboard Done submits, the password eye
+ * toggles, failures read in red under Play, and while connecting the card
+ * itself carries the step + a Cancel (previously a silent flip to a black
+ * game frame).
+ */
+@Composable
+private fun SignInCard(
+    username: String,
+    password: String,
+    remember: Boolean,
+    showPass: Boolean,
+    connecting: Boolean,
+    loginStep: String?,
+    error: String?,
+    serverHost: String,
+    passField: FocusRequester,
+    onUsername: (String) -> Unit,
+    onPassword: (String) -> Unit,
+    onRemember: (Boolean) -> Unit,
+    onTogglePass: () -> Unit,
+    onSubmit: () -> Unit,
+    onCancelLogin: () -> Unit,
+    onCreateAccount: () -> Unit,
+) {
+    ShellCard {
+        Text(
+            "sign in to a 2003 server",
+            color = LostGreen,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp,
+        )
+        Text(
+            "Dramen speaks the old-school login protocol; accounts are created on the fly. " +
+                "Blank username + password = the dev account (empty credentials).",
+            color = LostTextDim,
+            fontSize = 12.sp,
+        )
+        OutlinedTextField(
+            value = username,
+            onValueChange = onUsername,
+            label = { Text("username (account name)") },
+            singleLine = true,
+            enabled = !connecting,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = password,
+            onValueChange = onPassword,
+            label = { Text("password") },
+            singleLine = true,
+            enabled = !connecting,
+            visualTransformation = if (showPass) {
+                androidx.compose.ui.text.input.VisualTransformation.None
+            } else {
+                PasswordVisualTransformation()
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            // v1.2.0: the keyboard's Done actually logs in (was a dead end).
+            keyboardActions = KeyboardActions(onDone = { onSubmit() }),
+            trailingIcon = {
+                TextButton(onClick = onTogglePass) {
+                    Text(if (showPass) "hide" else "show", color = LostTextDim, fontSize = 12.sp)
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(passField),
+        )
+        SwitchRow(
+            "remember",
+            "saves the login, sealed with the Android Keystore (one tap next visit)",
+            remember,
+        ) { onRemember(it) }
+        Button(
+            onClick = onSubmit,
+            enabled = !connecting,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (username.isBlank()) "Play (dev account)" else "Play")
+        }
+        error?.let { Text(it, color = LostRed, fontSize = 12.sp) }
+        if (connecting) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                color = LostGreen,
+                trackColor = LostSurfaceVariant,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    loginStep ?: "connecting…",
+                    color = LostTextDim,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onCancelLogin) {
+                    Text("Cancel", color = LostRed, fontSize = 13.sp)
+                }
+            }
+        }
+        // v1.2.0: the TS client's create-account page, mobile-accurate —
+        // accounts are born on the server's web page.
+        TextButton(onClick = onCreateAccount) {
+            Text("new account — create one on $serverHost", color = LostGreen, fontSize = 12.sp)
+        }
+    }
+}
+
+/** Display settings (v1.2.0): classic login, notch dodge, minimap side. */
+@Composable
+private fun DisplayCard(
+    classicLogin: Boolean,
+    notchDodge: Boolean,
+    minimapSide: MinimapSide,
+    classicReady: Boolean,
+    onSetClassicLogin: (Boolean) -> Unit,
+    onSetNotchDodge: (Boolean) -> Unit,
+    onSetMinimapSide: (MinimapSide) -> Unit,
+) {
+    ShellCard {
+        Text(
+            "display",
+            color = LostGreen,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp,
+        )
+        SwitchRow(
+            "Classic login screen",
+            if (classicReady) {
+                "TS-client title login (title art cached)"
+            } else {
+                "title art is downloading — the modern form stays until it lands"
+            },
+            classicLogin,
+        ) { onSetClassicLogin(it) }
+        SwitchRow(
+            "Dodge camera notch",
+            "keep the minimap, rails and menus clear of the cutout, bars and screen corners",
+            notchDodge,
+            onSetNotchDodge,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Minimap side", fontSize = 14.sp)
+                Text("which corner the floating minimap hugs", color = LostTextDim, fontSize = 11.sp)
+            }
+            MinimapSide.entries.forEach { side ->
+                if (side == minimapSide) {
+                    Button(
+                        onClick = { onSetMinimapSide(side) },
+                        modifier = Modifier.padding(start = 6.dp),
+                    ) {
+                        Text(side.name.lowercase(), fontSize = 13.sp)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { onSetMinimapSide(side) },
+                        modifier = Modifier.padding(start = 6.dp),
+                    ) {
+                        Text(side.name.lowercase(), color = LostTextDim, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Gesture/session settings — v1.2.0: the interface-scale slider was removed. */
+@Composable
+private fun ControlsCard(
+    keepAwake: Boolean,
+    rightClickMode: RightClickMode,
+    showFps: Boolean,
+    hideRoofs: Boolean,
+    keepConnected: Boolean,
+    showDebug: Boolean,
+    onSetKeepAwake: (Boolean) -> Unit,
+    onSetRightClick: (RightClickMode) -> Unit,
+    onSetShowFps: (Boolean) -> Unit,
+    onSetHideRoofs: (Boolean) -> Unit,
+    onSetKeepConnected: (Boolean) -> Unit,
+    onSetDebug: (Boolean) -> Unit,
+) {
+    ShellCard {
+        Text(
+            "controls & session",
+            color = LostGreen,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp,
+        )
+        SwitchRow(
+            "Right click: long press",
+            "450ms hold on the game frame",
+            rightClickMode == RightClickMode.LONG_PRESS,
+        ) { onSetRightClick(RightClickMode.LONG_PRESS) }
+        SwitchRow(
+            "Right click: two-finger tap",
+            "tap with two fingers together",
+            rightClickMode == RightClickMode.TWO_FINGER,
+        ) { onSetRightClick(RightClickMode.TWO_FINGER) }
+        SwitchRow("Keep screen awake", "while connected to a world", keepAwake, onSetKeepAwake)
+        SwitchRow("Show fps", "in the game frame overlay", showFps, onSetShowFps)
+        SwitchRow("Hide roofs", "clip roofs above your level", hideRoofs, onSetHideRoofs)
+        SwitchRow(
+            "Stay connected in background",
+            "keeps the world alive when the app is hidden; shows a notification",
+            keepConnected,
+            onSetKeepConnected,
+        )
+        SwitchRow(
+            "Debug tools",
+            "world probe, bring-up check cards and input counters",
+            showDebug,
+            onSetDebug,
+        )
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        var exportMsg by remember { mutableStateOf<String?>(null) }
+        TextButtonRow(
+            "Export game logs",
+            exportMsg ?: "save this session's log + logcat to Downloads",
+        ) {
+            Thread {
+                val msg = rs.lostcity.client377.shell.GameLog.export(ctx)
+                exportMsg = msg
+            }.start()
+        }
+    }
+}
+
+/** Launch the browser at the server page (account creation); no-op w/o browser. */
+@Composable
+internal fun rememberOpenUrl(): (String) -> Unit {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    return remember {
+        { url ->
+            try {
+                ctx.startActivity(
+                    android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse(url),
+                    ),
+                )
+            } catch (_: Exception) {
+                // no browser on this device — nothing else to do
             }
         }
     }

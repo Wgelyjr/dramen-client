@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
-import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
@@ -23,6 +22,17 @@ enum class RightClickMode(val key: String) {
     companion object {
         fun fromKey(key: String): RightClickMode =
             entries.firstOrNull { it.key == key } ?: LONG_PRESS
+    }
+}
+
+/** v1.2.0: floating minimap dock side (the corner it hugs). */
+enum class MinimapSide(val key: String) {
+    LEFT("left"),
+    RIGHT("right");
+
+    companion object {
+        fun fromKey(key: String): MinimapSide =
+            entries.firstOrNull { it.key == key } ?: RIGHT
     }
 }
 
@@ -45,8 +55,10 @@ class SettingsRepository(private val context: Context) {
         val ACCOUNT = stringPreferencesKey("account")
         val REMEMBER = booleanPreferencesKey("remember_account")
         val LOGIN_BLOB = stringPreferencesKey("login_blob")
-        val UI_SCALE = floatPreferencesKey("ui_scale")
         val DEBUG = booleanPreferencesKey("debug_tools")
+        val CLASSIC_LOGIN = booleanPreferencesKey("classic_login")
+        val NOTCH_DODGE = booleanPreferencesKey("notch_dodge")
+        val MINIMAP_SIDE = stringPreferencesKey("minimap_side")
     }
 
     private val data get() = context.shellStore.data.catch { t ->
@@ -79,10 +91,21 @@ class SettingsRepository(private val context: Context) {
     /** Bring-up diagnostics (world probe, phase cards, input counters); off by default. */
     val debugTools: Flow<Boolean> = data.map { it[Keys.DEBUG] ?: false }
 
-    /** Interface scale (v1.1.0): 50-150% of the default size, default 100%. */
-    val uiScale: Flow<Float> = data.map { it[Keys.UI_SCALE]?.coerceIn(0.5f, 1.5f) ?: 1f }
+    /** Interface bring-up: the TS-client title screen instead of the modern form (v1.2.0). */
+    val classicLogin: Flow<Boolean> = data.map { it[Keys.CLASSIC_LOGIN] ?: false }
 
-    fun setUiScale(value: Float) = write { it[Keys.UI_SCALE] = value.coerceIn(0.5f, 1.5f) }
+    /** HUD keeps clear of system bars + display cutout (v1.2.0); off = edge-to-edge chrome. */
+    val notchDodge: Flow<Boolean> = data.map { it[Keys.NOTCH_DODGE] ?: true }
+
+    /** Floating minimap dock side (v1.2.0). */
+    val minimapSide: Flow<MinimapSide> =
+        data.map { MinimapSide.fromKey(it[Keys.MINIMAP_SIDE] ?: MinimapSide.RIGHT.key) }
+
+    fun setClassicLogin(value: Boolean) = write { it[Keys.CLASSIC_LOGIN] = value }
+
+    fun setNotchDodge(value: Boolean) = write { it[Keys.NOTCH_DODGE] = value }
+
+    fun setMinimapSide(side: MinimapSide) = write { it[Keys.MINIMAP_SIDE] = side.key }
 
     fun setServer(value: String) = write { it[Keys.SERVER] = value.trim() }
 
