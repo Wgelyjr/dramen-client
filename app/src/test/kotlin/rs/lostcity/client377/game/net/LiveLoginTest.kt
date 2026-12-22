@@ -61,7 +61,8 @@ class LiveLoginTest {
         val jagChecksum = IntArray(9) { checksums.g4() }
 
         val result = LoginSession.login(host!!, DEV_USER, DEV_PASS, jagChecksum)
-        assertTrue("dev login failed: $result", result is LoginResult.Success)
+        val code = (result as? LoginResult.Rejected)?.responseCode
+        assertTrue("dev login failed: $result${code?.let { " (code $it)" } ?: ""}", result is LoginResult.Success)
         val session = (result as LoginResult.Success).session
         session.beginOut(ClientProt.NO_TIMEOUT)
         session.flushOut()
