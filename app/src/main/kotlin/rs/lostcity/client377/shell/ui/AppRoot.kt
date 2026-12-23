@@ -203,6 +203,7 @@ private fun AppRootInner(
         // showing until the backdrop lands, then the flip is instant.
         val classicBackdrop by engine.classicTitle.collectAsStateWithLifecycle(initialValue = null)
         val classicButton by engine.classicTitleButton.collectAsStateWithLifecycle(initialValue = null)
+        val classicJag by engine.classicTitleJag.collectAsStateWithLifecycle(initialValue = null)
 
         when {
             srv.isNullOrBlank() || editingServer -> FirstRunScreen(
@@ -224,6 +225,7 @@ private fun AppRootInner(
             classicLogin && classicBackdrop != null -> ClassicTitleScreen(
                 backdrop = requireNotNull(classicBackdrop),
                 buttonSprite = classicButton,
+                titleJag = classicJag,
                 server = srv,
                 rememberedAccount = remembered,
                 rememberedPassword = rememberedPass,

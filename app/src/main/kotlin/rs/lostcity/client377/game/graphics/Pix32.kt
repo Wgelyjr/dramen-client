@@ -96,6 +96,21 @@ class Pix32(
         Pix2D.setPixels(data, wi, hi)
     }
 
+    /** In-place horizontal mirror (webclient289 Pix32.hflip — title-screen mirroring). */
+    fun hflip() {
+        for (y in 0 until hi) {
+            var x = 0
+            while (x < wi / 2) {
+                val o1 = x + y * wi
+                val o2 = wi - x - 1 + y * wi
+                val tmp = data[o1]
+                data[o1] = data[o2]
+                data[o2] = tmp
+                x++
+            }
+        }
+    }
+
     fun rgbAdjust(r: Int, g: Int, b: Int) {
         for (i in data.indices) {
             val rgb = data[i]

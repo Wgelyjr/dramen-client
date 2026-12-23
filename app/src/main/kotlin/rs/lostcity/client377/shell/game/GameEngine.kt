@@ -76,6 +76,7 @@ class GameEngine : ViewModel() {
      */
     val classicTitle = MutableStateFlow<Bitmap?>(null)
     val classicTitleButton = MutableStateFlow<Bitmap?>(null)
+    val classicTitleJag = MutableStateFlow<rs.lostcity.client377.game.io.JagFile?>(null)
     val stats = MutableStateFlow(InputStats())
     val profile = MutableStateFlow(LayoutProfile.PHONE_PORTRAIT)
     val posture = MutableStateFlow(PostureInfo())
@@ -773,6 +774,7 @@ class GameEngine : ViewModel() {
                     java.io.File(masters, "master-title-1.bin"),
                 )
                 val jag = master.jagFile
+                classicTitleJag.value = jag
                 var jp: IntArray? = null
                 var jw = 0
                 var jh = 0
